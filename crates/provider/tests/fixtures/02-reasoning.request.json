@@ -1,0 +1,10 @@
+{
+  "model": "deepseek-r1:1.5b",
+  "stream": true,
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is 17 + 25? Think briefly."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>RustyHarness Spike</title>
+</head>
+<body>
+  <main>
+    <h1>RustyHarness — Tauri spike</h1>
+    <p id="status">Invoking Rust command…</p>
+    <button id="ping">Ping Rust again</button>
+  </main>
+  <script>
+    async function ping() {
+      const el = document.getElementById("status");
+      try {
+        const res = await window.__TAURI__.core.invoke("greet", { name: "Phase 0" });
+        el.textContent = `${res.message} (ok=${res.ok})`;
+      } catch (e) {
+        el.textContent = "invoke failed: " + e;
+      }
+    }
+    document.getElementById("ping").addEventListener("click", ping);
+    ping();
+  </script>
+</body>
+</html>

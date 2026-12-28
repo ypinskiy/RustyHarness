@@ -1,0 +1,8 @@
+[package]
+name = "git2-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+git2 = { version = "0.20", features = ["vendored-libgit2", "https"] }

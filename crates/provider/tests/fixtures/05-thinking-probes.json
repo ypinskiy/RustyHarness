@@ -1,0 +1,46 @@
+{
+  "think-true": {
+    "status": 200,
+    "extra": {
+      "think": true
+    },
+    "body_snippet": "{\"id\":\"chatcmpl-3NQDY5JKRQWEFCMV4U2TZP4DEU\",\"object\":\"chat.completion\",\"created\":1798445378,\"model\":\"qwen2.5:0.5b\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Ok.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":33,\"prompt_tokens_details\":{\"cach"
+  },
+  "think-low": {
+    "status": 200,
+    "extra": {
+      "think": "low"
+    },
+    "body_snippet": "{\"id\":\"chatcmpl-3QJVGGRYTRAFDKHIVTYGXBKLGP\",\"object\":\"chat.completion\",\"created\":1798445380,\"model\":\"qwen2.5:0.5b\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Ok!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":33,\"prompt_tokens_details\":{\"cach"
+  },
+  "reasoning_effort": {
+    "status": 400,
+    "extra": {
+      "reasoning_effort": "medium"
+    },
+    "body_snippet": "{\"error\":{\"message\":\"\\\"qwen2.5:0.5b\\\" does not support thinking\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}\n"
+  },
+  "reasoning-effort-obj": {
+    "status": 400,
+    "extra": {
+      "reasoning": {
+        "effort": "medium"
+      }
+    },
+    "body_snippet": "{\"error\":{\"message\":\"\\\"qwen2.5:0.5b\\\" does not support thinking\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}\n"
+  },
+  "enable_thinking": {
+    "status": 200,
+    "extra": {
+      "enable_thinking": true
+    },
+    "body_snippet": "{\"id\":\"chatcmpl-2JQO465LKGALZ7ZI6K7K4QZBJM\",\"object\":\"chat.completion\",\"created\":1798445387,\"model\":\"qwen2.5:0.5b\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Ok! How can I assist you today?\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":33,\"p"
+  },
+  "bogus-field": {
+    "status": 200,
+    "extra": {
+      "rustyharness_bogus_param": 42
+    },
+    "body_snippet": "{\"id\":\"chatcmpl-MQMY75E25NRGEXEIS7FXUNNHRP\",\"object\":\"chat.completion\",\"created\":1798445389,\"model\":\"qwen2.5:0.5b\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Ok! How can I help you today?\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":33,\"pro"
+  }
+}

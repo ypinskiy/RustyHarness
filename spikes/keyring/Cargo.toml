@@ -1,0 +1,13 @@
+[package]
+name = "keyring-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# NOTE (Phase 0 finding): keyring 3.x has NO default backend feature.
+# Without one, Entry silently uses a non-persistent mock store —
+# set() "succeeds" but nothing survives a process restart.
+# Windows needs windows-native (Credential Manager); Phase 1 must
+# enable per-target backends (apple-native / sync-secret-service).
+keyring = { version = "3", features = ["windows-native"] }

@@ -1,0 +1,20 @@
+{
+  "_comment": "Live-probed 2026-12-28 against Ollama 0.40.26 (http://localhost:11434/v1), deepseek-r1:1.5b (thinking-capable) unless noted. All probes were non-streaming chat/completions with prompt 'Say \\'ok\\'.' Status 200 = accepted (not proof of effect). The single 400 observed in the whole spike was reasoning_effort / reasoning.effort against qwen2.5:0.5b (non-thinking): '\"qwen2.5:0.5b\" does not support thinking'. Bogus unknown field rustyharness_bogus_param was accepted (ignored) by Ollama on both models.",
+  "deepseek-r1:1.5b": {
+    "think": { "status": 200 },
+    "think-high": { "status": 200 },
+    "think-off": { "status": 200 },
+    "reasoning_effort": { "status": 200 },
+    "reasoning.effort": { "status": 200 },
+    "enable_thinking": { "status": 200 },
+    "bogus-field": { "status": 200 }
+  },
+  "qwen2.5:0.5b-non-thinking": {
+    "think": { "status": 200 },
+    "think-low": { "status": 200 },
+    "reasoning_effort": { "status": 400, "error": "\"qwen2.5:0.5b\" does not support thinking" },
+    "reasoning.effort": { "status": 400, "error": "\"qwen2.5:0.5b\" does not support thinking" },
+    "enable_thinking": { "status": 200 },
+    "bogus-field": { "status": 200 }
+  }
+}
