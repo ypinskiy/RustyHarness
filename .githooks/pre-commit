@@ -1,0 +1,10 @@
+#!/bin/sh
+# Phase 0 hook: keep formatting honest once Rust code exists.
+# No-op while the repo contains no Cargo workspace (Phase 0 only).
+# Install with: git config core.hooksPath .githooks   (already set locally)
+if [ -f Cargo.toml ]; then
+  command -v cargo >/dev/null 2>&1 || { echo "pre-commit: cargo not on PATH — skipping fmt check"; exit 0; }
+  echo "pre-commit: cargo fmt --check"
+  cargo fmt --check || { echo "pre-commit: run 'cargo fmt' and re-stage"; exit 1; }
+fi
+exit 0

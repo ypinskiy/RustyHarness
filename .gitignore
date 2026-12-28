@@ -1,0 +1,43 @@
+# Rust
+/target/
+**/target/
+Cargo.lock
+!.gitkeep
+
+# Frontend
+node_modules/
+dist/
+frontend/dist/
+*.local
+
+# Tauri
+/src-tauri/target/
+/src-tauri/gen/
+
+# Spike throwaways keep their own target dirs ignored via the rule above;
+# spike Cargo.lock files are also ignored (regenerated on demand).
+
+# Secrets / local config — never commit keys
+*.key
+.env
+.env.*
+!.env.example
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+*.stackdump
+
+# Editor junk
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+
+# RustyHarness runtime data (global dir lives outside the repo normally,
+# but never commit a stray local copy)
+.rusty-harness/
+.rustyharness/
