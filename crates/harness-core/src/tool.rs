@@ -16,6 +16,18 @@ pub trait SkillProvider: Send + Sync {
     fn load(&self, name: &str) -> Option<String>;
 }
 
+/// `SkillProvider` backed by a real [`skills::SkillRegistry`]
+/// from discovery. Disabled skills are absent from the
+/// registry, so they cannot be loaded either.
+#[derive(Debug)]
+pub struct SkillsProvider(pub std::sync::Arc<skills::SkillRegistry>);
+
+impl SkillProvider for SkillsProvider {
+    fn load(&self, name: &str) -> Option<String> {
+        self.0.load_body(name)
+    }
+}
+
 /// Harness-internal `load_skill` tool. Read-only, always available
 /// once a `SkillProvider` is wired in.
 pub struct LoadSkillTool {

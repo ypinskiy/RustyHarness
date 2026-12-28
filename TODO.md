@@ -306,21 +306,30 @@ reference; this file is the execution order.
 
 ## Phase 4 — Skills & context loading
 
-- [ ] `skills` crate: scan `<global-dir>/skills/` and
+> Implementation complete 2026-12-28: skills crate (frontmatter
+> parsing, project-over-global discovery, context loader with
+> budget overflow reporting, project-file seeding, notify
+> watcher, enable/disable persistence); harness-core glue
+> (load_prompt_sources, SkillsProvider, ADR 0012 approval
+> exemption in the loop). QA bullet's UI steps (Skills view,
+> loaded-context chips, visible reload) remain for Phase 6.
+
+
+- [x] `skills` crate: scan `<global-dir>/skills/` and
       `<workspace>/.rustyharness/skills/`; parse YAML frontmatter;
       validate (missing name → skip + warn, not crash).
-- [ ] Precedence: project overrides global by `name`; record source of
+- [x] Precedence: project overrides global by `name`; record source of
       each skill. Duplicate-name reporting in UI.
-- [ ] Enable/disable per skill, persisted in config; disabled skills
+- [x] Enable/disable per skill, persisted in config; disabled skills
       never injected.
-- [ ] Context loader: scan `context/` dirs (`.md`/`.txt`), sort by
+- [x] Context loader: scan `context/` dirs (`.md`/`.txt`), sort by
       filename, global then project, project filename replaces global;
       configurable size cap with overflow reporting.
-- [ ] Inject into system prompt per Phase 0 activation decision
+- [x] Inject into system prompt per Phase 0 activation decision
       (on-demand `load_skill` tool vs always-include vs triggers).
-- [ ] File watching: reload skills/context on directory change
+- [x] File watching: reload skills/context on directory change
       (`notify` crate); emit event so UI refreshes "loaded context".
-- [ ] Harness-managed project files (PLAN §3.17, ADR 0012): seed
+- [x] Harness-managed project files (PLAN §3.17, ADR 0012): seed
       `.rustyharness/TODO.md`, `SCRATCH.md`, `PROJECT.md` on first
       workspace open (PROJECT.md from `README.md` if present, else a
       template; never overwrite existing files) and write
@@ -329,7 +338,7 @@ reference; this file is the execution order.
       checkboxes for strikethrough rendering; inject SCRATCH.md and
       PROJECT.md into the system prompt (size-capped); harness-owned
       edits bypass approval.
-- [ ] Tests: precedence, frontmatter parsing edge cases, size cap,
+- [x] Tests: precedence, frontmatter parsing edge cases, size cap,
       watcher reload, project-file seeding (no overwrite, gitignore
       contents), TODO.md checkbox parsing.
 - [ ] **QA:** add a global + a project skill/context; confirm project

@@ -550,13 +550,20 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 index += 1;
                 continue;
             }
-            let decision = approver
-                .approve(&ApprovalRequest {
-                    tool: call.name.clone(),
-                    args: args.clone(),
-                    side_effects: tool.side_effects(),
-                })
-                .await;
+            // Harness-owned files (.rustyharness/TODO.md, SCRATCH.md,
+            // PROJECT.md) bypass approval (ADR 0012); everything
+            // else goes through the approver.
+            let decision = if skills::is_harness_file(workspace_root, &args) {
+                ApprovalDecision::Once
+            } else {
+                approver
+                    .approve(&ApprovalRequest {
+                        tool: call.name.clone(),
+                        args: args.clone(),
+                        side_effects: tool.side_effects(),
+                    })
+                    .await
+            };
             if decision == ApprovalDecision::Deny {
                 let output = ToolOutput::error(format!("Denied by user: {}", call.name));
                 complete_tool_call(

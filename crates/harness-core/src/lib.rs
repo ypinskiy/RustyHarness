@@ -28,5 +28,7 @@ pub use hooks::{Hooks, VerificationStatus};
 pub use logging::init_logging;
 pub use loop_::{LoopConfig, LoopHooks, TurnInput, TurnOutcome, TurnStats, TurnStatus, run_turn};
 pub use model::{Block, Message, MessageRole, ToolCallStatus};
-pub use prompt::{PromptSources, build_system_prompt, estimate_tokens};
-pub use tool::{LoadSkillTool, SkillProvider, Tool, ToolContext, ToolOutput, ToolRegistry};
+pub use prompt::{PromptSources, build_system_prompt, estimate_tokens, load_prompt_sources};
+pub use tool::{
+    LoadSkillTool, SkillProvider, SkillsProvider, Tool, ToolContext, ToolOutput, ToolRegistry,
+};

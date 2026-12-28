@@ -5,8 +5,27 @@
 //! default; `always` skills enter the system prompt up front.
 //! Keyword auto-injection is rejected for v1.
 //!
-//! Phase 1 establishes only the [`Activation`] frontmatter field.
+//! Discovery folders: `<global-dir>/skills` and
+//! `<workspace>/.rustyharness/skills` (project overrides
+//! global by `name`); context from the matching `context/`
+//! folders. Harness-owned project files live in
+//! [`project`].
 
+pub mod config;
+pub mod context;
 pub mod frontmatter;
+pub mod project;
+pub mod skill;
+pub mod watch;
 
-pub use frontmatter::Activation;
+pub use config::{load_disabled, save_disabled, set_enabled};
+pub use context::{
+    ContextFile, ContextReport, ContextSource, DEFAULT_CONTEXT_BUDGET_BYTES, load_context,
+};
+pub use frontmatter::{Activation, ParsedSkill, SkillFrontmatter, parse_skill};
+pub use project::{
+    HARNESS_FILES, PROJECT_TEMPLATE, ProjectSeedReport, SCRATCH_TEMPLATE, TODO_TEMPLATE, TodoItem,
+    is_harness_file, normalize_lexical, parse_todos, read_project_files, seed_project_files,
+};
+pub use skill::{Skill, SkillRegistry, SkillReport, SkillSource, discover};
+pub use watch::{LoadedChange, watch};

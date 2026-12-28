@@ -6,7 +6,9 @@
 //! Scratch/project files are size-capped so a runaway file cannot
 //! blow the context window; overflow is marked, not silent.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
+
+use skills::Activation;
 
 pub const DEFAULT_FILE_CAP_CHARS: usize = 8_000;
 
@@ -115,6 +117,44 @@ pub fn build_system_prompt(sources: &PromptSources) -> String {
         );
     }
     out
+}
+
+/// Load prompt sources from disk for one workspace: skills
+/// discovery (global + project, disabled excluded), context
+/// files, and the harness-managed PROJECT.md / SCRATCH.md.
+/// Always-on skills go up front; on-demand skills enter the
+/// catalog only (PLAN §3.2, §3.3, §3.17).
+#[must_use]
+pub fn load_prompt_sources(global_dir: &Path, workspace_root: &Path) -> PromptSources {
+    let disabled = skills::load_disabled(global_dir);
+    let report = skills::discover(global_dir, workspace_root, &disabled);
+    let registry = skills::SkillRegistry::from_report(&report);
+    let context = skills::load_context(
+        global_dir,
+        workspace_root,
+        skills::DEFAULT_CONTEXT_BUDGET_BYTES,
+    );
+    let (project_file, scratch_file) = skills::read_project_files(workspace_root);
+    PromptSources {
+        context_files: context
+            .files
+            .iter()
+            .map(|file| (file.name.clone(), file.content.clone()))
+            .collect(),
+        always_on_skills: registry.always_on(),
+        available_skills: registry
+            .catalog()
+            .into_iter()
+            .filter(|(name, _)| {
+                registry
+                    .get(name)
+                    .is_some_and(|skill| skill.activation == Activation::OnDemand)
+            })
+            .collect(),
+        project_file,
+        scratch_file,
+        file_cap_chars: DEFAULT_FILE_CAP_CHARS,
+    }
 }
 
 /// Estimate tokens as `chars / 4` over serialized messages.
