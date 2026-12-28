@@ -1,0 +1,21 @@
+{
+  "id": "shell",
+  "name": "shell",
+  "version": "1.0.0",
+  "description": "Run a shell command in the workspace directory and capture stdout/stderr.",
+  "executable": "./shell",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "command": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "command"
+    ]
+  },
+  "side_effects": "mutating",
+  "timeout_seconds": 120,
+  "builtin": true
+}

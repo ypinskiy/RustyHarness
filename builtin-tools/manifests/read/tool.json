@@ -1,0 +1,29 @@
+{
+  "id": "read",
+  "name": "read",
+  "version": "1.0.0",
+  "description": "Read a workspace file, optionally a 1-based line range.",
+  "executable": "./read",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "start_line": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "end_line": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "required": [
+      "path"
+    ]
+  },
+  "side_effects": "read-only",
+  "timeout_seconds": 30,
+  "builtin": true
+}

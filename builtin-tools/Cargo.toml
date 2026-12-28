@@ -1,0 +1,52 @@
+[package]
+name = "builtin-tools"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Seeded built-in tools for RustyHarness (one binary + tool.json per tool)"
+autobins = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "builtin_tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "read"
+path = "src/bin/read.rs"
+
+[[bin]]
+name = "list_dir"
+path = "src/bin/list_dir.rs"
+
+[[bin]]
+name = "grep"
+path = "src/bin/grep.rs"
+
+[[bin]]
+name = "glob"
+path = "src/bin/glob.rs"
+
+[[bin]]
+name = "write"
+path = "src/bin/write.rs"
+
+[[bin]]
+name = "edit"
+path = "src/bin/edit.rs"
+
+[[bin]]
+name = "shell"
+path = "src/bin/shell.rs"
+
+[dependencies]
+glob = "0.3"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

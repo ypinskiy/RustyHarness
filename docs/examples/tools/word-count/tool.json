@@ -1,0 +1,17 @@
+{
+  "id": "word-count",
+  "name": "word_count",
+  "version": "1.0.0",
+  "description": "Count lines, words, and bytes in a text file.",
+  "executable": "./word-count.py",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string" }
+    },
+    "required": ["path"]
+  },
+  "side_effects": "read-only",
+  "timeout_seconds": 30,
+  "builtin": false
+}

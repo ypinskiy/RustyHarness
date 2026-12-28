@@ -1,10 +1,19 @@
-//! Folder-based tool discovery, registry, and subprocess execution
-//! (Phase 3.5). Design locked in ADR 0008.
-//!
-//! Phase 1 establishes only [`SideEffects`], the manifest field
-//! that decides approval (PLAN §4.5): `read-only` tools run freely,
-//! `mutating` (the default) tools require approval.
+//! Folder-based tools: `tool.json` manifests, launch-time
+//! discovery, built-in seeding, and subprocess execution.
+//! Design locked in ADR 0008; execution correctness in PLAN §3.25.
 
+pub mod discovery;
+pub mod error;
+pub mod execute;
 pub mod manifest;
+pub mod seed;
+pub mod tool;
+pub mod truncate;
 
-pub use manifest::SideEffects;
+pub use discovery::{DiscoveryError, DiscoveryErrorKind, LoadedTool, StartupReport, discover};
+pub use error::ToolError;
+pub use execute::SubprocessTool;
+pub use manifest::{SideEffects, ToolManifest};
+pub use seed::{SeedReport, SeededRecord, restore_builtin, seed_tools};
+pub use tool::{Result, Tool, ToolContext, ToolInfo, ToolOutput, ToolRegistry};
+pub use truncate::{TruncationConfig, truncate_output};

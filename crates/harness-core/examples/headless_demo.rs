@@ -40,7 +40,7 @@ impl Tool for ReadFileTool {
     fn version(&self) -> &'static str {
         "1.0.0"
     }
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> harness_core::Result<ToolOutput> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> tools::Result<ToolOutput> {
         let path = args["path"].as_str().unwrap_or_default();
         if path.split('/').any(|part| part == "..") {
             return Ok(ToolOutput::error(format!("Path escapes workspace: {path}")));

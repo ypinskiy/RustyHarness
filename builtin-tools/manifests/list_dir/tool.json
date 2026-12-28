@@ -1,0 +1,21 @@
+{
+  "id": "list_dir",
+  "name": "list_dir",
+  "version": "1.0.0",
+  "description": "List a workspace directory, sorted; directories suffixed with /.",
+  "executable": "./list_dir",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "include_hidden": {
+        "type": "boolean"
+      }
+    }
+  },
+  "side_effects": "read-only",
+  "timeout_seconds": 30,
+  "builtin": true
+}

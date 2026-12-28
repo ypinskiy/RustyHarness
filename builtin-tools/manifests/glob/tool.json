@@ -1,0 +1,24 @@
+{
+  "id": "glob",
+  "name": "glob",
+  "version": "1.0.0",
+  "description": "Match workspace files against a glob pattern.",
+  "executable": "./glob",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "pattern": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pattern"
+    ]
+  },
+  "side_effects": "read-only",
+  "timeout_seconds": 30,
+  "builtin": true
+}

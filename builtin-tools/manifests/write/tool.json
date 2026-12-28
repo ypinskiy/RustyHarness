@@ -1,0 +1,25 @@
+{
+  "id": "write",
+  "name": "write",
+  "version": "1.0.0",
+  "description": "Create or overwrite a workspace file, creating parent directories.",
+  "executable": "./write",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "content": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "content"
+    ]
+  },
+  "side_effects": "mutating",
+  "timeout_seconds": 30,
+  "builtin": true
+}

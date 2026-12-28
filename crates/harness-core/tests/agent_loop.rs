@@ -119,7 +119,7 @@ impl Tool for ReadFileTool {
     fn version(&self) -> &'static str {
         "0.1.0"
     }
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> harness_core::Result<ToolOutput> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> tools::Result<ToolOutput> {
         let path = args["path"].as_str().unwrap_or_default();
         let Some(full) = confine(&ctx.workspace_root, path) else {
             return Ok(ToolOutput::error(format!("Path escapes workspace: {path}")));
@@ -149,17 +149,16 @@ impl Tool for WriteFileTool {
     fn version(&self) -> &'static str {
         "0.1.0"
     }
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> harness_core::Result<ToolOutput> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> tools::Result<ToolOutput> {
         let path = args["path"].as_str().unwrap_or_default();
         let Some(full) = confine(&ctx.workspace_root, path) else {
             return Ok(ToolOutput::error(format!("Path escapes workspace: {path}")));
         };
         if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| harness_core::HarnessError::io("mkdir", e))?;
+            std::fs::create_dir_all(parent).map_err(|e| tools::ToolError::io("mkdir", e))?;
         }
         std::fs::write(&full, args["content"].as_str().unwrap_or_default())
-            .map_err(|e| harness_core::HarnessError::io("write file", e))?;
+            .map_err(|e| tools::ToolError::io("write file", e))?;
         Ok(ToolOutput::ok(format!("Wrote {path}")))
     }
 }
@@ -182,7 +181,7 @@ impl Tool for FakeShellTool {
     fn version(&self) -> &'static str {
         "0.1.0"
     }
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> harness_core::Result<ToolOutput> {
+    async fn execute(&self, args: Value, _ctx: &ToolContext) -> tools::Result<ToolOutput> {
         Ok(ToolOutput::ok(format!(
             "ran: {}",
             args["command"].as_str().unwrap_or_default()
@@ -208,7 +207,7 @@ impl Tool for FailingTool {
     fn version(&self) -> &'static str {
         "0.1.0"
     }
-    async fn execute(&self, _args: Value, _ctx: &ToolContext) -> harness_core::Result<ToolOutput> {
+    async fn execute(&self, _args: Value, _ctx: &ToolContext) -> tools::Result<ToolOutput> {
         Ok(ToolOutput::error("boom: simulated tool failure"))
     }
 }
@@ -231,7 +230,7 @@ impl Tool for SlowReadTool {
     fn version(&self) -> &'static str {
         "0.1.0"
     }
-    async fn execute(&self, _args: Value, _ctx: &ToolContext) -> harness_core::Result<ToolOutput> {
+    async fn execute(&self, _args: Value, _ctx: &ToolContext) -> tools::Result<ToolOutput> {
         tokio::time::sleep(Duration::from_millis(120)).await;
         Ok(ToolOutput::ok("slow"))
     }
