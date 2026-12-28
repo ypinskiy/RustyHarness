@@ -206,3 +206,411 @@ reference; this file is the execution order.
       edit file, run shell, tool error recovery, cancellation mid-stream.
 - [x] **QA:** headless example binary runs a scripted task end-to-end.
 
+## Phase 3.5 — Tool folders: seeded built-ins, discovery & execution
+
+> Implementation complete 2026-12-28: builtin-tools/ (7 native binaries +
+> staged dist/ via stage.py), tools discovery/seeding/subprocess
+> executor, sample word_count tool. QA automated equivalents pass
+> (seed/discover/subprocess/loop tests); the QA bullet's Settings-UI
+> steps (restore from Settings -> Tools) remain for Phase 9.
+
+
+- [x] Build `builtin-tools/`: one small native binary + `tool.json`
+      per seeded tool — `read` (line ranges), `list_dir`, `grep`
+      (regex, capped results), `glob`, `write` (create/overwrite),
+      `edit` (exact-match, error if not unique), `shell` (workspace
+      cwd, captured stdout/stderr caps) — all enforcing workspace-root
+      confinement via `RUSTYHARNESS_WORKSPACE`. Seeded manifests carry
+      `"builtin": true` (provenance only). Stage the folders for
+      bundling with the app.
+- [x] Seeding (PLAN §4.9): installer copies bundled folders into
+      `<global-dir>/tools/` when it can resolve the global directory;
+      the app seeds on first launch if not already done. Write
+      `<global-dir>/tools/.seeded.json` (seeded version + ids); never
+      overwrite an existing folder, only add ids not yet recorded on
+      update; deleting a folder never triggers a re-seed. Provide a
+      "restore built-in" action that re-copies a single seeded folder.
+- [x] Launch-time discovery (PLAN §3.16, §4.9): scan
+      `<global-dir>/tools/*/` once at startup, before the first agent
+      run; sorted order; seeded and user-added tools through exactly
+      the same code path; one in-memory registry snapshot for the
+      process lifetime — no watcher, no re-scan. Expose a startup
+      report (loaded tools + per-tool errors) for the Settings → Tools
+      tab and logs.
+- [x] `tool.json` validation: required fields, `id` matches folder
+      name, `args_schema` parses as JSON Schema, `executable` exists
+      and stays inside its tool folder (no absolute paths / `..`).
+      Invalid tools are skipped with a recorded error — launch never
+      fails because of a bad tool.
+- [x] Registry merge: no built-in priority — if two folders declare
+      the same `id` or `name`, the first in sorted order wins and the
+      later one is rejected and reported; the model never sees a
+      duplicate name.
+- [x] Subprocess execution implementing the `Tool` trait: workspace as
+      cwd, arguments as JSON on stdin, stdout JSON
+      `{ "content", "is_error" }` or plain text; non-zero exit or bad
+      output becomes a tool error result, not a crash. `.bat`/`.cmd` /
+      `.ps1` run via their platform interpreter; other files must be
+      directly executable.
+- [x] Isolation & permissions: `env_clear()` + fixed allowlist +
+      `RUSTYHARNESS_WORKSPACE` / `RUSTYHARNESS_TOOL_ID` (never inherit
+      provider API keys); `timeout_seconds` (default 60) kills the
+      child; `side_effects` defaults to `mutating` (approval required),
+      `read-only` opts out.
+- [x] Execution correctness (PLAN §3.25): validate tool-call
+      arguments against `args_schema` (JSON Schema) before spawning —
+      invalid args return a structured error naming the failing field
+      and the tool never runs; truncate oversized output head-and-tail
+      with a `… [N lines omitted] …` marker (default 200 lines / 32 KiB,
+      configurable); record `tool_version` from the manifest on every
+      `tool_call` block (§3.32). Tests: invalid args, truncation
+      counts, version recording.
+- [x] Ship a sample custom tool under `docs/examples/tools/` (e.g. a
+      read-only `word_count` script) and document it.
+- [x] Tests: seeding (first launch, no overwrite of edited folders,
+      new ids only on update, restore), valid load, invalid manifest
+      skipped, duplicate id/name (first sorted wins), stdin/stdout
+      protocol, env sanitization, timeout, approval tier by
+      `side_effects`; unit tests for each seeded tool binary against
+      a temp workspace.
+- [x] **QA:** fresh profile gets all seeded tools on first launch;
+      edit a seeded tool's folder and confirm the change applies after
+      restart; delete one and restore it from Settings → Tools; drop
+      the sample custom tool in and drive it from a mock provider
+      through the agent loop; confirm nothing is picked up without a
+      restart and that a deliberately broken manifest only produces a
+      warning.
+
+## Phase 3.6 — MCP servers as tools
+
+- [ ] `mcp` crate: client per ADR 0009 (stdio + Streamable HTTP),
+      `initialize` handshake, `list_tools`, `tools/call` over JSON-RPC.
+- [ ] Launch-time connection: initialize each enabled server from
+      `config.toml` `[mcp.servers.*]` (PLAN §5.6) before the first
+      agent run; merge discovered tools into the registry as
+      `mcp:<server>:<tool>` through the same validation, approval,
+      truncation, elapsed, and version-recording pipeline as folder
+      tools (§3.31). Connection failure disables only that server and
+      is reported — the app still launches.
+- [ ] Tests against a mock MCP server: tool discovery, call + result
+      mapping, invalid args, server failure at launch, enable/disable.
+- [ ] **QA:** register a local stdio MCP server and drive one of its
+      tools from a mock provider through the agent loop.
+
+## Phase 4 — Skills & context loading
+
+- [ ] `skills` crate: scan `<global-dir>/skills/` and
+      `<workspace>/.rustyharness/skills/`; parse YAML frontmatter;
+      validate (missing name → skip + warn, not crash).
+- [ ] Precedence: project overrides global by `name`; record source of
+      each skill. Duplicate-name reporting in UI.
+- [ ] Enable/disable per skill, persisted in config; disabled skills
+      never injected.
+- [ ] Context loader: scan `context/` dirs (`.md`/`.txt`), sort by
+      filename, global then project, project filename replaces global;
+      configurable size cap with overflow reporting.
+- [ ] Inject into system prompt per Phase 0 activation decision
+      (on-demand `load_skill` tool vs always-include vs triggers).
+- [ ] File watching: reload skills/context on directory change
+      (`notify` crate); emit event so UI refreshes "loaded context".
+- [ ] Harness-managed project files (PLAN §3.17, ADR 0012): seed
+      `.rustyharness/TODO.md`, `SCRATCH.md`, `PROJECT.md` on first
+      workspace open (PROJECT.md from `README.md` if present, else a
+      template; never overwrite existing files) and write
+      `.rustyharness/.gitignore` listing exactly the three; watch the
+      three files and emit events for live UI updates; parse TODO.md
+      checkboxes for strikethrough rendering; inject SCRATCH.md and
+      PROJECT.md into the system prompt (size-capped); harness-owned
+      edits bypass approval.
+- [ ] Tests: precedence, frontmatter parsing edge cases, size cap,
+      watcher reload, project-file seeding (no overwrite, gitignore
+      contents), TODO.md checkbox parsing.
+- [ ] **QA:** add a global + a project skill/context; confirm project
+      wins and UI shows loaded items; edit a file and see reload.
+
+## Phase 5 — Sessions, persistence & export
+
+- [ ] `store` crate: workspace registry (add/remove/rename, last-opened
+      persistence) with stable `workspace_id` (UUID stored in registry,
+      not derived from path so renames keep sessions).
+- [ ] Session store: one JSON file per session under
+      `<global-dir>/sessions/<workspace_id>/`; atomic write
+      (temp + rename); list/new/resume/delete/rename; title auto-
+      generation from first user message.
+- [ ] Compaction state in the session file (PLAN §5.3): `compaction`
+      blocks (summary, counts, model, token before/after, timing) and
+      `archived_messages` for compacted turns. Persisting/resuming a
+      compacted session must restore the summary in-context and the
+      archive untouched. Tests: round-trip a compacted session.
+- [ ] Session stats & versioning (PLAN §3.23/§3.24/§3.32):
+      `schema_version` on every session file; persist per-turn token
+      usage (provider usage, else labelled estimate) and session
+      `active_ms` / `idle_ms` (active = send → turn end minus
+      approval/question pause time); record `tool_version` per call and
+      a snapshot of versions used, computing resume warnings when a
+      tool has changed version / been disabled / removed.
+- [ ] Fork session (PLAN §3.30): copy messages up to a chosen point
+      plus compaction state as of that point into a new session id
+      ("Fork of …"); forked session independent thereafter.
+- [ ] Provider/settings persistence: `config.toml` via `directories`
+      crate; API keys via keyring (ADR 0004) with file fallback.
+- [ ] Export: Markdown (thinking/tool calls and compaction summaries
+      as `<details>`, elapsed times underneath each action), JSON
+      (full structured, incl. `archived_messages` and block timing),
+      JSONL (one message per line); all include workspace, provider/
+      model, timestamps. Export is read-only.
+- [ ] Tests: round-trip save/load, atomic write, export format
+      snapshots, title generation.
+- [ ] **QA:** create a session with tool calls, restart app, resume it
+      intact; export each format and open the files.
+
+## Phase 6 — Tauri shell + chat UI (M3)
+
+- [ ] Tauri commands: workspaces CRUD, sessions CRUD, provider/model
+      switching, send message, cancel run, export, settings get/set;
+      list loaded tools (with `builtin` provenance and validation
+      errors), toggle any loaded tool's enabled state, and restore a
+      deleted built-in.
+- [ ] Streaming events: backend emits typed events (text/reasoning/
+      tool-call deltas, tool status, done, error) via Tauri `Channel`/
+      `emit`; frontend appends blocks incrementally. Every event for a
+      timed block carries `started_at` (and the final event carries
+      `duration_ms`) so the frontend can show live elapsed times
+      (PLAN §3.15).
+- [ ] Layout per PLAN §6: sidebar (workspaces + sessions), chat pane,
+      composer with provider/model + thinking pickers, status footer.
+- [ ] Sidebar: add workspace via folder dialog, switch workspace,
+      new/resume/delete/rename sessions, git dirty indicator (stub until
+      Phase 8).
+- [ ] Composer: send, stop/cancel button while streaming, Enter to send
+      / Shift+Enter newline. The composer stays usable while a run is
+      active via the steer toggle (PLAN §3.33): default **Queue**
+      shows queued chips (cancellable), sent in order after the turn;
+      **Steer** injects between tool batches and marks the message
+      "steered". Persist the toggle.
+- [ ] Attachments (PLAN §3.22): `@` file picker (fuzzy,
+      `.gitignore`-aware) and drag-and-drop produce attachment chips
+      with token estimates; attached text files are sent with that turn
+      only; binary files refused in v1; over-budget sends refused with
+      a clear message.
+- [ ] Ask-user UI (PLAN §3.18): separate pinned panel above the
+      composer for freeform / multiple-choice questions; answering
+      resumes the paused run; cancel discards the pending question.
+- [ ] Context meter (PLAN §3.21): header shows current / total
+      context (`42k / 128k (33%)`), labelled "(est.)" when estimated,
+      amber ≥75% / red ≥90%, breakdown popover on click.
+- [ ] Model/thinking switching applies to next turn only; active
+      selection recorded on session + each message.
+- [ ] Switching sessions cancels the current run cleanly and persists
+      what streamed so far (or decided alternative from Phase 6 spike).
+- [ ] Frontend component tests: sidebar selection, composer states,
+      event-to-block reduction, queue/steer behaviour, attachment chips.
+- [ ] **QA:** full chat against local OpenAI-compatible server (LM
+      Studio/Ollama); cancel mid-stream; switch workspace mid-session.
+
+## Phase 7 — Rendering: markdown, thinking & tool cards
+
+- [ ] Markdown renderer: headings, lists, tables, task lists, code
+      blocks with syntax highlighting + copy button; **DOMPurify
+      sanitization** before render; incremental render during streaming.
+- [ ] Thinking cards: distinct styling, "Thinking…" + elapsed while
+      streaming; expanded during streaming, collapsed when answer starts
+      (configurable); persisted `collapsed` state.
+- [ ] Tool-call cards: name + one-line summary, status icon;
+      expandable to full args + raw result; collapsed by default when
+      done. Show a small "built-in" / "custom" provenance badge (§3.16).
+      Approval cards are collapsed by default with Approve/Deny and an
+      expanded view showing the exact command/arguments (§3.20).
+      Results flagged by secret detection get a red border and a
+      "Possible secret detected — redacted" badge (§3.29).
+- [ ] Elapsed time underneath every action (PLAN §3.15): small muted
+      line below thinking, text, tool-call, and compaction blocks —
+      live ticking (~200 ms) from `started_at` while running, frozen at
+      the persisted `duration_ms` on completion, restored as-is on
+      resume. One shared `formatElapsed(ms)` helper (`0.8s`, `12.4s`,
+      `1m 23s`); user messages get no timer. Frontend tests for the
+      formatter and for ticking stopping on the final event.
+- [ ] Project files UI (PLAN §3.17): collapsed "Project Summary"
+      panel from PROJECT.md; live TODO.md panel with completed steps
+      struck through, refreshed on watcher events.
+- [ ] Per-turn token footer (§3.24) and session stats panel (§3.23)
+      — total tokens in/out, turns, files changed, active elapsed time.
+- [ ] File tree UI (PLAN §3.28): expandable/collapsible sidebar
+      tree, lazy-loaded, `.gitignore`-aware, collapse state persisted;
+      edited-file marks land in Phase 8.
+- [ ] Error blocks: provider/tool errors rendered inline with a retry
+      affordance where safe.
+- [ ] Frontend tests: markdown sanitization (script injection blocked),
+      thinking/tool card collapse behavior, streaming render.
+- [ ] **QA:** prompt that produces reasoning + tool calls; verify cards
+      expand/collapse, resume preserves collapse state, export matches.
+
+## Phase 8 — Git integration
+
+- [ ] `git` crate behind a trait: `status` (branch, ahead/behind,
+      staged/unstaged/untracked), `diff(path, staged)`, `is_repo`.
+      Implement per ADR 0003 (git2 or CLI wrapper).
+- [ ] Sidebar Git section: branch, ahead/behind counts, changed files
+      grouped by state; refresh on demand and after mutating tool calls.
+- [ ] Diff view: click a file → expandable unified diff with +/-/context
+      highlighting, staged vs unstaged toggle; non-repo workspace shows
+      empty state.
+- [ ] File-tree edited marks (PLAN §3.28): session-edited vs
+      git-modified indicators, refreshed after mutating tool calls.
+- [ ] Diagnostics runner (PLAN §3.27, ADR 0011): auto-detect check
+      command (cargo/npm/pytest, …), run after mutating batches with
+      a timeout, inject failures into the agent's next request, card UI
+      for results.
+- [ ] Checkpoints & undo (PLAN §3.34, ADR 0010): capture before the
+      first mutating call of a turn (git patch + untracked copies;
+      pre-images in non-git workspaces), "Undo last turn" command and
+      header button, conflict refusal, retention of last 5 checkpoints
+      under `<global-dir>/checkpoints/<session-id>/`.
+- [ ] Tests against temp git repos: clean/dirty/staged/untracked,
+      diff content, ahead/behind, checkpoint capture/restore, undo
+      conflict refusal, diagnostics injection.
+- [ ] **QA:** make changes by hand and via the agent; diffs match
+      `git diff` output; non-repo folder shows empty state.
+
+## Phase 9 — Settings: providers, models & thinking
+
+- [ ] Settings view: Providers tab — add/edit/delete/duplicate,
+      base URL, API key (masked after entry), custom headers, default
+      model; "Fetch models" populates list (manual add also allowed);
+      "Test connection" with clear success/failure feedback.
+- [ ] Presets: OpenAI, OpenRouter, LM Studio, Ollama, vLLM, LocalAI —
+      prefill base URL only; user can edit everything.
+- [ ] Per-model capability flags: probed values (§3.26) shown with
+      badges, user overrides win; default unknown → no thinking sent.
+      Thinking picker hides/disables levels for non-reasoning models
+      with an explanatory hint.
+- [ ] Tools tab (PLAN §3.16): list every loaded tool — seeded and
+      user-added — with version, `builtin` provenance, and validation
+      errors; enable/disable any tool (persisted, effective immediately
+      for the already-loaded set); "Restore built-in" for deleted
+      seeded folders; "Open tools folder" button; prominent notice
+      that adding/editing/removing tool folders requires a restart.
+- [ ] Compaction tab (PLAN §3.14, schema in PLAN §5.4): enable/disable,
+      trigger threshold (50–95%), keep-last-N turns (1–20), max summary
+      length, compaction model ("use active model" or dedicated
+      provider/model picker), preserve-in-summary toggles. Persist in
+      `config.toml` under `[compaction]`; clamp invalid values on load
+      and show the effective value. Tests: persistence, clamping,
+      dedicated-model selection.
+- [ ] MCP tab (PLAN §3.31, schema in PLAN §5.6): add/edit/delete
+      servers (stdio / Streamable HTTP), enable/disable, health status
+      from the launch-time connection, restart-required notice.
+- [ ] Diagnostics settings (PLAN §3.27): auto-run toggle, check-command
+      override, include-warnings toggle.
+- [ ] General tab: auto-approve tools, context size cap, thinking-card
+      default, steer default (Queue/Steer), checkpoint retention,
+      output truncation cap, secret detection toggle, theme (if time).
+      Persisted in `config.toml`.
+- [ ] Tests: provider CRUD, model fetch parsing, thinking mapping
+      integration with Phase 2 table.
+- [ ] **QA:** add LM Studio + one cloud provider; fetch models, switch
+      model/thinking live, verify next turn uses the new settings.
+
+## Phase 9.5 — Compaction engine
+
+- [ ] Summarization request: non-tool-calling `ChatProvider` call with
+      the versioned compaction prompt from ADR 0006 (preservation
+      sections driven by the §3.14 toggles); thinking off by default;
+      uses active model or the dedicated compaction model. Validate the
+      summary (non-empty, within max-summary cap) before touching history.
+- [ ] Context estimate: provider `usage` from the previous response
+      when available, else `chars / 4` over the serialized in-context
+      history; context window from `ModelInfo.context_window`, else
+      user-set override, else conservative default. Label estimates in
+      the UI.
+- [ ] Threshold check (wired into the Phase 3 hook): before each
+      request, if estimate ≥ `trigger_percent` of the window, compact
+      first. Loop guards: never re-compact the summary block; require
+      at least `keep_last_turns` new turns since the last compaction;
+      only one compaction at a time; never run mid-stream.
+- [ ] Apply compaction transactionally: move all but the last N turns
+      to `archived_messages`, insert a `compaction` block (summary,
+      counts, model, tokens before/after, timing), persist atomically.
+      On failure: keep history untouched, record a failed-compaction
+      event, warn in the UI, and proceed with the uncompacted request.
+- [ ] Manual "Compact now": Tauri command + composer/session-header
+      button; disabled while a run is active or nothing is compactable;
+      reports "nothing to compact" instead of erroring (PLAN §9.9).
+- [ ] UI: compaction block as a collapsible card with elapsed time
+      underneath (PLAN §3.15); session-header indicator showing last
+      compaction and current estimated context usage.
+- [ ] Tests with mock provider: threshold triggers / does not trigger,
+      recent turns preserved verbatim, archive retains full history,
+      failure fallback, loop prevention, dedicated-model routing,
+      settings toggles change the prompt.
+- [ ] **QA:** long session against a local model — verify automatic
+      compaction at the threshold, manual compaction, resume after
+      compaction, and that a failed compaction still lets the chat
+      continue.
+
+## Phase 10 — Extensions (global)
+
+- [ ] `extensions` crate: scan `<global-dir>/extensions/*/extension.json`;
+      validate manifest (id/name/version), list enabled/disabled.
+- [ ] Contributed skills/context merged into Phase 4 discovery with
+      source = extension id; contributed tool definitions surfaced
+      (execution only if declarative-safe, per ADR 0005).
+- [ ] Extensions tab in Settings: list, enable/disable (persisted),
+      invalid-manifest warnings.
+- [ ] Tests: valid/invalid manifests, enable/disable persistence,
+      contribution merging and precedence vs user skills.
+- [ ] **QA:** hand-write a sample extension with a skill; confirm it
+      loads, disables cleanly, and survives restart.
+
+## Phase 11 — Polish, packaging & docs
+
+- [ ] Accessibility pass: keyboard navigation, focus rings, aria-labels
+      on collapsible cards, sufficient contrast; test with keyboard only.
+- [ ] Empty/loading/error states everywhere (no workspace, no sessions,
+      no providers, provider unreachable, non-git workspace).
+- [ ] Packaging: Tauri bundles for Windows (NSIS), macOS, Linux; CI
+      release workflow on tags; versioning via workspace `version`.
+- [ ] Docs: `README.md` (install, quick start, directory layout),
+      `docs/dev-setup.md`, skill/context authoring guide, extension
+      authoring guide, tool authoring guide (built-ins are editable
+      folders too, with the sample custom tool from Phase 3.5),
+      project-files, MCP, steer/ask-user, and checkpoints/undo guides.
+- [ ] Final acceptance run against PLAN §3 — all 34 requested features
+      demonstrable end-to-end (see checklist below).
+
+## Final acceptance checklist (all 34 requested features)
+
+- [ ] Sidebar with projects/workspaces — add, switch, remove
+- [ ] Skills read from global + per-project folders
+- [ ] Context files read from global + per-project folders
+- [ ] Extensions folder (global)
+- [ ] Thinking sections expand/collapse
+- [ ] AI output rendered as Markdown (sanitized, highlighted code)
+- [ ] Tool calls shown, expandable/collapsible
+- [ ] Chat history exportable (Markdown / JSON / JSONL)
+- [ ] New / resume sessions per project/workspace
+- [ ] Git integration: changed files + expandable diffs
+- [ ] Settings: add OpenAI-compatible providers
+- [ ] Switch model + thinking level
+- [ ] Compaction enabled and automatic at threshold, plus manual "Compact now"
+- [ ] Settings for controlling compaction (enable, threshold, keep-last-N, summary cap, model, preservation toggles)
+- [ ] Time elapsed shown underneath each action (thinking, text, tool calls, compaction) — live while running, persisted after
+- [ ] All tools are folders in the global `tools/` folder: built-ins seeded at install/first launch, editable/deletable/restorable, and a drop-in custom tool is callable after restart
+- [ ] Harness-managed project files: TODO.md shown live with completed steps struck through, SCRATCH.md kept in context, PROJECT.md as collapsed Project Summary; system prompt maintains all three; files excluded from git
+- [ ] Agent can ask the user a question (freeform or multiple choice) in a separate UI element that pauses the run
+- [ ] Turn completion requires test confirmation (verification gate; "Tests not confirmed" badge when still unverified)
+- [ ] Approval prompts are collapsed cards (summary default) with the exact tool command in the expanded view
+- [ ] Context usage shown as current vs total in the UI
+- [ ] Users can add/reference files from the chat box (@-mention, drag-and-drop)
+- [ ] Tool arguments validated against args_schema before execution; huge outputs truncated with "N lines omitted"; consecutive read-only calls run in parallel
+- [ ] Session stats: total tokens split into in/out, active elapsed time excluding time waiting for user input
+- [ ] Model capabilities probed at select time (context window, tools, reasoning, vision)
+- [ ] Failures surfaced to the agent automatically via post-edit diagnostics checks
+- [ ] Expandable/collapsible workspace file tree with edited files marked
+- [ ] Token usage shown per turn (in/out/total)
+- [ ] Tool results containing a detected key/token pair get distinct red-border UI and are redacted
+- [ ] "Fork session at this point" from any message
+- [ ] MCP servers appear as tools (stdio + Streamable HTTP)
+- [ ] Tool versions recorded; resuming a session warns when a tool's version changed, was disabled, or was removed
+- [ ] Steer mid-run via composer toggle (default: queue next message)
+- [ ] Undo last turn via checkpoint taken before the first mutation of the turn
