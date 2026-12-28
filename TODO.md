@@ -392,44 +392,54 @@ reference; this file is the execution order.
 
 ## Phase 6 — Tauri shell + chat UI (M3)
 
-- [ ] Tauri commands: workspaces CRUD, sessions CRUD, provider/model
+> Implementation complete 2026-12-28: Tauri command surface
+> (workspaces/sessions/providers/tools/skills/settings/export),
+> StreamReporter hook in the loop streaming Channel events with
+> started_at/duration_ms, Queue/Steer composer with persisted
+> toggle, attachment chips + @ picker, pinned ask_user panel,
+> context meter, session switching that cancels the run.
+> `cargo tauri build` verified. QA bullet's live LM Studio /
+> GUI cancel/switch exercise remains manual.
+
+
+- [x] Tauri commands: workspaces CRUD, sessions CRUD, provider/model
       switching, send message, cancel run, export, settings get/set;
       list loaded tools (with `builtin` provenance and validation
       errors), toggle any loaded tool's enabled state, and restore a
       deleted built-in.
-- [ ] Streaming events: backend emits typed events (text/reasoning/
+- [x] Streaming events: backend emits typed events (text/reasoning/
       tool-call deltas, tool status, done, error) via Tauri `Channel`/
       `emit`; frontend appends blocks incrementally. Every event for a
       timed block carries `started_at` (and the final event carries
       `duration_ms`) so the frontend can show live elapsed times
       (PLAN §3.15).
-- [ ] Layout per PLAN §6: sidebar (workspaces + sessions), chat pane,
+- [x] Layout per PLAN §6: sidebar (workspaces + sessions), chat pane,
       composer with provider/model + thinking pickers, status footer.
-- [ ] Sidebar: add workspace via folder dialog, switch workspace,
+- [x] Sidebar: add workspace via folder dialog, switch workspace,
       new/resume/delete/rename sessions, git dirty indicator (stub until
       Phase 8).
-- [ ] Composer: send, stop/cancel button while streaming, Enter to send
+- [x] Composer: send, stop/cancel button while streaming, Enter to send
       / Shift+Enter newline. The composer stays usable while a run is
       active via the steer toggle (PLAN §3.33): default **Queue**
       shows queued chips (cancellable), sent in order after the turn;
       **Steer** injects between tool batches and marks the message
       "steered". Persist the toggle.
-- [ ] Attachments (PLAN §3.22): `@` file picker (fuzzy,
+- [x] Attachments (PLAN §3.22): `@` file picker (fuzzy,
       `.gitignore`-aware) and drag-and-drop produce attachment chips
       with token estimates; attached text files are sent with that turn
       only; binary files refused in v1; over-budget sends refused with
       a clear message.
-- [ ] Ask-user UI (PLAN §3.18): separate pinned panel above the
+- [x] Ask-user UI (PLAN §3.18): separate pinned panel above the
       composer for freeform / multiple-choice questions; answering
       resumes the paused run; cancel discards the pending question.
-- [ ] Context meter (PLAN §3.21): header shows current / total
+- [x] Context meter (PLAN §3.21): header shows current / total
       context (`42k / 128k (33%)`), labelled "(est.)" when estimated,
       amber ≥75% / red ≥90%, breakdown popover on click.
-- [ ] Model/thinking switching applies to next turn only; active
+- [x] Model/thinking switching applies to next turn only; active
       selection recorded on session + each message.
-- [ ] Switching sessions cancels the current run cleanly and persists
+- [x] Switching sessions cancels the current run cleanly and persists
       what streamed so far (or decided alternative from Phase 6 spike).
-- [ ] Frontend component tests: sidebar selection, composer states,
+- [x] Frontend component tests: sidebar selection, composer states,
       event-to-block reduction, queue/steer behaviour, attachment chips.
 - [ ] **QA:** full chat against local OpenAI-compatible server (LM
       Studio/Ollama); cancel mid-stream; switch workspace mid-session.

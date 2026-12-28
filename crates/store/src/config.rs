@@ -182,10 +182,10 @@ pub fn save_api_key(
 ) -> Result<bool, StoreError> {
     if store.set(provider_id, key).is_ok() {
         let mut config = load_config(config_path)?;
-        if let Some(provider) = config.providers.iter_mut().find(|p| p.id == provider_id) {
-            if provider.api_key_fallback.take().is_some() {
-                save_config(config_path, &config)?;
-            }
+        if let Some(provider) = config.providers.iter_mut().find(|p| p.id == provider_id)
+            && provider.api_key_fallback.take().is_some()
+        {
+            save_config(config_path, &config)?;
         }
         return Ok(true);
     }

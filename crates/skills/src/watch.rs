@@ -72,10 +72,10 @@ pub fn watch(
                 continue;
             }
             for path in &event.paths {
-                if let Some(change) = classify(&harness_owned, &global_owned, path) {
-                    if !pending.contains(&change) {
-                        pending.push(change);
-                    }
+                if let Some(change) = classify(&harness_owned, &global_owned, path)
+                    && !pending.contains(&change)
+                {
+                    pending.push(change);
                 }
             }
             if pending.is_empty() {
@@ -85,10 +85,10 @@ pub fn watch(
             while let Ok(result) = raw_rx.try_recv() {
                 let Ok(event) = result else { continue };
                 for path in &event.paths {
-                    if let Some(change) = classify(&harness_owned, &global_owned, path) {
-                        if !pending.contains(&change) {
-                            pending.push(change);
-                        }
+                    if let Some(change) = classify(&harness_owned, &global_owned, path)
+                        && !pending.contains(&change)
+                    {
+                        pending.push(change);
                     }
                 }
             }
@@ -113,12 +113,11 @@ fn classify(harness_dir: &Path, global_dir: &Path, path: &Path) -> Option<Loaded
     if path.starts_with(global_dir.join("skills")) {
         return Some(LoadedChange::Skills);
     }
-    if path.parent() == Some(harness_dir) {
-        if let Some(file) = path.file_name().and_then(|n| n.to_str()) {
-            if crate::project::HARNESS_FILES.contains(&file) {
-                return Some(LoadedChange::ProjectFile(file.to_string()));
-            }
-        }
+    if path.parent() == Some(harness_dir)
+        && let Some(file) = path.file_name().and_then(|n| n.to_str())
+        && crate::project::HARNESS_FILES.contains(&file)
+    {
+        return Some(LoadedChange::ProjectFile(file.to_string()));
     }
     None
 }

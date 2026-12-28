@@ -1,38 +1,305 @@
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { describeHealth, type HealthCheck } from "./lib/health";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useState } from "react";
+import AskUserPanel, { type AskUserPrompt } from "./components/AskUserPanel";
+import ChatPane from "./components/ChatPane";
+import Composer from "./components/Composer";
+import Header from "./components/Header";
+import Sidebar from "./components/Sidebar";
+import type { Attachment } from "./lib/attachments";
+import { estimateTokens } from "./lib/attachments";
+import {
+  createSession,
+  deleteSession,
+  listFiles,
+  listModels,
+  listProviders,
+  listSessions,
+  listWorkspaces,
+  loadSession,
+  pickFolder,
+  selectWorkspace,
+  type ModelInfo,
+  type ProviderView,
+  type Session,
+  type SessionView,
+  type Workspace,
+} from "./lib/api";
+import { initialStreamState, reduceStream, type StreamEvent, type StreamState } from "./lib/reducer";
 
-type Status = { state: "loading" } | { state: "ok"; health: HealthCheck } | { state: "browser" } | { state: "error"; message: string };
+interface ApprovalPrompt {
+  id: string;
+  tool: string;
+  args: unknown;
+  side_effects: string;
+}
 
-/** Phase 1 placeholder UI: proves the Tauri invoke round-trip. */
 export default function App(): React.JSX.Element {
-  const [status, setStatus] = useState<Status>({ state: "loading" });
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<SessionView[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [stream, setStream] = useState<StreamState>(initialStreamState());
+  const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [providerId, setProviderId] = useState("");
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [model, setModel] = useState("");
+  const [thinking, setThinking] = useState("medium");
+  const [approval, setApproval] = useState<ApprovalPrompt | null>(null);
+  const [askUser, setAskUser] = useState<AskUserPrompt | null>(null);
+  const [status, setStatus] = useState("Ready");
+  const [contextWindow, setContextWindow] = useState<number | null>(null);
+
+  const refreshWorkspaces = useCallback(async () => {
+    const loaded = await listWorkspaces();
+    setWorkspaces(loaded);
+    return loaded;
+  }, []);
+
+  const refreshSessions = useCallback(async (id: string) => {
+    const loaded = await listSessions(id);
+    setSessions(loaded);
+    return loaded;
+  }, []);
+
+  const openSession = useCallback(async (wsId: string, sessId: string) => {
+    const loaded = await loadSession(wsId, sessId);
+    setSession(loaded);
+    setSessionId(sessId);
+    setStream(initialStreamState(loaded.messages));
+    if (loaded.provider_id) setProviderId(loaded.provider_id);
+    if (loaded.model) setModel(loaded.model);
+  }, []);
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) {
-      setStatus({ state: "browser" });
+      setStatus("Running in a browser — the Rust backend is only reachable inside the Tauri app.");
       return;
     }
-    invoke<HealthCheck>("health_check")
-      .then((health) => setStatus({ state: "ok", health }))
-      .catch((err: unknown) =>
-        setStatus({ state: "error", message: err instanceof Error ? err.message : String(err) }),
-      );
-  }, []);
+    void (async () => {
+      const [loadedWorkspaces, loadedProviders] = await Promise.all([
+        refreshWorkspaces(),
+        listProviders(),
+      ]);
+      setProviders(loadedProviders);
+      if (loadedProviders[0]) {
+        setProviderId(loadedProviders[0].id);
+        setModels(await listModels(loadedProviders[0].id));
+      }
+      if (loadedWorkspaces[0]) {
+        setWorkspaceId(loadedWorkspaces[0].id);
+        await selectWorkspace(loadedWorkspaces[0].id);
+        const loadedSessions = await refreshSessions(loadedWorkspaces[0].id);
+        if (loadedSessions[0]) {
+          await openSession(loadedWorkspaces[0].id, loadedSessions[0].id);
+        }
+      }
+    })();
+  }, [openSession, refreshSessions, refreshWorkspaces]);
+
+  useEffect(() => {
+    if (providerId && model) {
+      void invoke<number | null>("context_window", { providerId, model }).then(setContextWindow);
+    }
+  }, [providerId, model]);
+
+  const handleSend = useCallback(
+    async (text: string, attachments: Attachment[]) => {
+      if (!workspaceId || !sessionId) {
+        setStatus("Select a workspace and session first.");
+        return;
+      }
+      const userMessage = {
+        id: `local-${Date.now()}`,
+        role: "user" as const,
+        created_at: new Date().toISOString(),
+        steered: false,
+        blocks: [{ type: "text" as const, text }],
+      };
+      setStream((current) => ({ ...current, messages: [...current.messages, userMessage] }));
+      const channel = new Channel<StreamEvent>();
+      channel.onmessage = (event) => {
+        setStream((current) => reduceStream(current, event));
+        if (event.type === "turn_done") {
+          setStatus(`Turn done (${event.status})`);
+        }
+      };
+      const approvalChannel = new Channel<ApprovalPrompt>();
+      approvalChannel.onmessage = (prompt) => setApproval(prompt);
+      const askUserChannel = new Channel<AskUserPrompt>();
+      askUserChannel.onmessage = (prompt) => setAskUser(prompt);
+      await invoke("send_message", {
+        channel,
+        approvalChannel,
+        askUserChannel,
+        sessionId,
+        text,
+        providerId,
+        model,
+        thinking,
+        attachments,
+      });
+    },
+    [model, providerId, sessionId, thinking, workspaceId],
+  );
+
+  const handleSelectWorkspace = useCallback(
+    async (id: string) => {
+      await invoke("cancel_run");
+      setWorkspaceId(id);
+      await selectWorkspace(id);
+      const loaded = await refreshSessions(id);
+      if (loaded[0]) {
+        await openSession(id, loaded[0].id);
+      } else {
+        const created = await createSession(id);
+        await openSession(id, created.id);
+      }
+    },
+    [openSession, refreshSessions],
+  );
+
+  const handleNewSession = useCallback(async () => {
+    if (!workspaceId) return;
+    const created = await createSession(workspaceId);
+    await refreshSessions(workspaceId);
+    await openSession(workspaceId, created.id);
+  }, [openSession, refreshSessions, workspaceId]);
+
+  const usedTokens = stream.messages.reduce(
+    (sum, message) =>
+      sum +
+      message.blocks.reduce((inner, block) => {
+        if (block.type === "text" || block.type === "thinking") {
+          return inner + estimateTokens(block.text);
+        }
+        if (block.type === "tool_result") return inner + estimateTokens(block.content);
+        return inner;
+      }, 0),
+    0,
+  );
 
   return (
-    <main className="mx-auto max-w-2xl px-6 py-16">
-      <h1 className="text-3xl font-semibold">RustyHarness</h1>
-      <p className="mt-2 text-neutral-600 dark:text-neutral-400">
-        Phase 1 skeleton — sidebar, chat, and settings arrive in later phases.
-      </p>
-      <p className="mt-6 rounded-lg border border-neutral-300 px-4 py-3 dark:border-neutral-700" aria-live="polite">
-        {status.state === "loading" && "Checking backend…"}
-        {status.state === "ok" && describeHealth(status.health)}
-        {status.state === "browser" &&
-          "Running in a browser — the Rust backend is only reachable inside the Tauri app."}
-        {status.state === "error" && `Backend check failed: ${status.message}`}
-      </p>
-    </main>
+    <div className="flex h-screen flex-col">
+      <Header
+        providers={providers}
+        providerId={providerId}
+        onProviderChange={(id) => {
+          setProviderId(id);
+          void listModels(id).then(setModels);
+        }}
+        models={models}
+        model={model}
+        onModelChange={setModel}
+        thinking={thinking}
+        onThinkingChange={setThinking}
+        context={
+          contextWindow
+            ? {
+                used: usedTokens,
+                total: contextWindow,
+                estimated: true,
+                breakdown: { system: 0, history: usedTokens, skills: 0, attachments: 0 },
+              }
+            : null
+        }
+      />
+      <div className="flex flex-1 overflow-hidden">
+        <Sidebar
+          workspaces={workspaces}
+          selectedWorkspaceId={workspaceId}
+          sessions={sessions}
+          selectedSessionId={sessionId}
+          onSelectWorkspace={(id) => void handleSelectWorkspace(id)}
+          onAddWorkspace={async () => {
+            const picked = await pickFolder();
+            if (picked) {
+              await refreshWorkspaces();
+            }
+          }}
+          onNewSession={() => void handleNewSession()}
+          onSelectSession={(id) => {
+            if (workspaceId) {
+              void invoke("cancel_run").then(() => openSession(workspaceId, id));
+            }
+          }}
+          onDeleteSession={(id) => {
+            if (workspaceId) {
+              void deleteSession(workspaceId, id).then(() => refreshSessions(workspaceId));
+            }
+          }}
+        />
+        <main className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex-1 overflow-hidden">
+            <ChatPane messages={stream.messages} />
+          </div>
+          {approval && (
+            <section
+              aria-label="Approval needed"
+              className="border-t border-amber-400 bg-amber-50 px-4 py-3 dark:bg-amber-950"
+            >
+              <p>
+                Approve <strong>{approval.tool}</strong> ({approval.side_effects})?
+              </p>
+              <pre className="mt-1 overflow-auto text-xs">{JSON.stringify(approval.args)}</pre>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void invoke("answer_approval", { id: approval.id, decision: "once" });
+                    setApproval(null);
+                  }}
+                  className="rounded bg-blue-600 px-3 py-1 text-sm font-semibold text-white"
+                >
+                  Allow once
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void invoke("answer_approval", { id: approval.id, decision: "session" });
+                    setApproval(null);
+                  }}
+                  className="rounded border border-neutral-400 px-3 py-1 text-sm"
+                >
+                  Allow for session
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void invoke("answer_approval", { id: approval.id, decision: "deny" });
+                    setApproval(null);
+                  }}
+                  className="rounded border border-neutral-400 px-3 py-1 text-sm"
+                >
+                  Deny
+                </button>
+              </div>
+            </section>
+          )}
+          <AskUserPanel
+            prompt={askUser}
+            onAnswer={(id, answer) => {
+              void invoke("answer_ask_user", { id, answer });
+              setAskUser(null);
+            }}
+          />
+          <Composer
+            running={stream.running}
+            onSend={(text, attachments) => void handleSend(text, attachments)}
+            onStop={() => void invoke("cancel_run")}
+            onEnqueue={(text) => void invoke("enqueue_message", { text })}
+            onSteer={(text) => void invoke("steer_message", { text })}
+            onDequeue={(index) => void invoke("dequeue_message", { index })}
+            onPickFiles={async (query) =>
+              workspaceId ? listFiles(workspaceId, query) : []
+            }
+          />
+          <footer className="border-t border-neutral-300 px-4 py-1 text-xs text-neutral-500 dark:border-neutral-700">
+            {status}
+            {session && ` · ${session.stats.turn_count} turns · ↑ ${session.stats.prompt_tokens} ↓ ${session.stats.completion_tokens} tokens`}
+          </footer>
+        </main>
+      </div>
+    </div>
   );
 }

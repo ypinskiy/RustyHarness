@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use provider::ChatMessage;
 
 use crate::model::Message;
@@ -150,6 +151,56 @@ impl CompactionHook for NoOpCompaction {
     }
 }
 
+/// Streaming progress events for the UI (PLAN §3.15). Every
+/// event for a timed block carries `started_at`; the finishing
+/// event carries `duration_ms`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    TextDelta {
+        text: String,
+        started_at: chrono::DateTime<Utc>,
+    },
+    ThinkingDelta {
+        text: String,
+        started_at: chrono::DateTime<Utc>,
+    },
+    ToolCallStarted {
+        id: String,
+        tool: String,
+        args: serde_json::Value,
+        tool_version: Option<String>,
+        started_at: chrono::DateTime<Utc>,
+    },
+    ToolCallFinished {
+        id: String,
+        status: crate::model::ToolCallStatus,
+        result: String,
+        is_error: bool,
+        duration_ms: u64,
+        finished_at: chrono::DateTime<Utc>,
+    },
+    TurnDone {
+        status: String,
+        stats: crate::loop_::TurnStats,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// Sink for [`StreamEvent`]s. The Tauri shell forwards events
+/// over a `Channel`; headless runs use the no-op default.
+pub trait StreamReporter: Send + Sync {
+    fn report(&self, event: StreamEvent);
+}
+
+pub struct NoOpReporter;
+
+impl StreamReporter for NoOpReporter {
+    fn report(&self, _event: StreamEvent) {}
+}
+
 /// All loop hooks bundled. [`default_hooks`] gives the no-op set;
 /// tests and later phases replace individual fields.
 pub struct Hooks {
@@ -158,6 +209,7 @@ pub struct Hooks {
     pub steer: Box<dyn SteerSource>,
     pub diagnostics: Box<dyn DiagnosticsHook>,
     pub compaction: Box<dyn CompactionHook>,
+    pub reporter: Box<dyn StreamReporter>,
 }
 
 impl Hooks {
@@ -175,6 +227,7 @@ impl Default for Hooks {
             steer: Box::new(NoSteer),
             diagnostics: Box::new(NoOpDiagnostics),
             compaction: Box::new(NoOpCompaction),
+            reporter: Box::new(NoOpReporter),
         }
     }
 }

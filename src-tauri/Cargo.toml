@@ -13,12 +13,24 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+async-trait = "0.1"
 harness-core = { workspace = true }
-store = { workspace = true }
+mcp = { path = "../crates/mcp" }
+provider = { path = "../crates/provider" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+skills = { path = "../crates/skills" }
+store = { workspace = true }
+tools = { path = "../crates/tools" }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tauri-plugin-dialog = "2"
+tokio = { workspace = true }
 tauri = { version = "2", features = [] }
 tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

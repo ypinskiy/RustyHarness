@@ -48,7 +48,7 @@ fn ask_user_definition() -> ToolDefinition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Attachment {
     pub name: String,
     pub content: String,
@@ -101,7 +101,7 @@ pub enum TurnStatus {
     TurnCapExceeded,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct TurnStats {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
@@ -196,25 +196,39 @@ fn record_tool_result(history: &mut Vec<Message>, call: &ToolCall, output: &Tool
 /// `msg_idx`, creating that message on first use. Returns the index
 /// so [`complete_tool_call`] can stamp the outcome later.
 #[allow(clippy::ptr_arg)]
-fn open_tool_call(history: &mut Vec<Message>, call: &ToolCall, version: Option<String>) -> usize {
+fn open_tool_call(
+    history: &mut Vec<Message>,
+    call: &ToolCall,
+    version: Option<String>,
+    reporter: &dyn crate::hooks::StreamReporter,
+) -> usize {
     let idx = history.len();
+    let started_at = Utc::now();
     history.push(Message::new(MessageRole::Assistant, Vec::new()));
     history[idx].blocks.push(Block::ToolCall {
         id: call.id.clone(),
         tool: call.name.clone(),
-        tool_version: version,
+        tool_version: version.clone(),
         args: parse_args(&call.arguments),
         status: ToolCallStatus::Pending,
         result: None,
         collapsed: false,
-        started_at: None,
+        started_at: Some(started_at),
         finished_at: None,
         duration_ms: None,
+    });
+    reporter.report(crate::hooks::StreamEvent::ToolCallStarted {
+        id: call.id.clone(),
+        tool: call.name.clone(),
+        args: parse_args(&call.arguments),
+        tool_version: version,
+        started_at,
     });
     idx
 }
 
 #[allow(clippy::ptr_arg)]
+#[allow(clippy::too_many_arguments)]
 fn complete_tool_call(
     history: &mut Vec<Message>,
     msg_idx: usize,
@@ -223,7 +237,10 @@ fn complete_tool_call(
     output: &ToolOutput,
     started_at: chrono::DateTime<Utc>,
     started: Instant,
+    reporter: &dyn crate::hooks::StreamReporter,
 ) {
+    let finished_at = Utc::now();
+    let duration_ms = elapsed_ms(started);
     if let Some(msg) = history.get_mut(msg_idx) {
         for block in &mut msg.blocks {
             if let Block::ToolCall {
@@ -231,21 +248,28 @@ fn complete_tool_call(
                 status: s,
                 result,
                 started_at: sa,
-                finished_at,
-                duration_ms,
+                finished_at: f,
+                duration_ms: d,
                 ..
             } = block
+                && id == call_id
             {
-                if id == call_id {
-                    *s = status;
-                    *result = Some(output.content.clone());
-                    *sa = Some(started_at);
-                    *finished_at = Some(Utc::now());
-                    *duration_ms = Some(elapsed_ms(started));
-                }
+                *s = status;
+                *result = Some(output.content.clone());
+                *sa = Some(started_at);
+                *f = Some(finished_at);
+                *d = Some(duration_ms);
             }
         }
     }
+    reporter.report(crate::hooks::StreamEvent::ToolCallFinished {
+        id: call_id.to_string(),
+        status,
+        result: output.content.clone(),
+        is_error: output.is_error,
+        duration_ms,
+        finished_at,
+    });
 }
 
 /// Run one user turn until the model stops, the turn cap is hit,
@@ -338,7 +362,12 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
 
         let mut stream = match provider.chat_stream(request).await {
             Ok(stream) => stream,
-            Err(err) => return Err(HarnessError::message(format!("provider error: {err}"))),
+            Err(err) => {
+                hooks.reporter.report(crate::hooks::StreamEvent::Error {
+                    message: format!("provider error: {err}"),
+                });
+                return Err(HarnessError::message(format!("provider error: {err}")));
+            }
         };
 
         let mut assistant: Option<Message> = None;
@@ -357,13 +386,25 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     if assistant.is_none() {
                         assistant = Some(Message::new(MessageRole::Assistant, Vec::new()));
                     }
-                    push_delta(&mut assistant, &mut pending, PendingKind::Text, &text);
+                    push_delta(
+                        &mut assistant,
+                        &mut pending,
+                        PendingKind::Text,
+                        &text,
+                        &*hooks.reporter,
+                    );
                 }
                 ChatChunk::Reasoning(text) => {
                     if assistant.is_none() {
                         assistant = Some(Message::new(MessageRole::Assistant, Vec::new()));
                     }
-                    push_delta(&mut assistant, &mut pending, PendingKind::Thinking, &text);
+                    push_delta(
+                        &mut assistant,
+                        &mut pending,
+                        PendingKind::Thinking,
+                        &text,
+                        &*hooks.reporter,
+                    );
                 }
                 ChatChunk::ToolCallDelta(delta) => accumulator.push(delta),
                 ChatChunk::Finish { reason, usage } => {
@@ -385,15 +426,15 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             }
         }
 
-        if let Some(p) = pending.take() {
-            if let Some(msg) = assistant.as_mut() {
-                msg.blocks.push(p.into_block());
-            }
+        if let Some(p) = pending.take()
+            && let Some(msg) = assistant.as_mut()
+        {
+            msg.blocks.push(p.into_block());
         }
-        if let Some(msg) = assistant.take() {
-            if !msg.blocks.is_empty() {
-                history.push(msg);
-            }
+        if let Some(msg) = assistant.take()
+            && !msg.blocks.is_empty()
+        {
+            history.push(msg);
         }
         if turn_status == TurnStatus::Cancelled {
             break;
@@ -463,7 +504,12 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     batch.push(calls[index].clone());
                     index += 1;
                 }
-                let msg_idx = open_tool_call(history, &batch[0], Some(tool.version().to_string()));
+                let msg_idx = open_tool_call(
+                    history,
+                    &batch[0],
+                    Some(tool.version().to_string()),
+                    &*hooks.reporter,
+                );
                 // Open blocks for the rest of the batch.
                 for extra in &batch[1..] {
                     let v = registry.get(&extra.name).map(|t| t.version().to_string());
@@ -524,6 +570,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                         &output,
                         started_at,
                         started,
+                        &*hooks.reporter,
                     );
                     record_tool_result(history, &c, &output);
                     stats.tool_calls += 1;
@@ -540,7 +587,12 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 checkpoint_taken = true;
             }
             let args = parse_args(&call.arguments);
-            let msg_idx = open_tool_call(history, &call, Some(tool.version().to_string()));
+            let msg_idx = open_tool_call(
+                history,
+                &call,
+                Some(tool.version().to_string()),
+                &*hooks.reporter,
+            );
             let started_at = Utc::now();
             let started = Instant::now();
             if let Err(err) = tool.validate_args(&args) {
@@ -554,6 +606,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     &output,
                     started_at,
                     started,
+                    &*hooks.reporter,
                 );
                 record_tool_result(history, &call, &output);
                 stats.tool_calls += 1;
@@ -588,6 +641,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     &output,
                     started_at,
                     started,
+                    &*hooks.reporter,
                 );
                 record_tool_result(history, &call, &output);
                 stats.tool_calls += 1;
@@ -619,6 +673,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 &output,
                 started_at,
                 started,
+                &*hooks.reporter,
             );
             mutated_any = true;
             batch_mutated = true;
@@ -633,13 +688,13 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         if turn_status == TurnStatus::Cancelled {
             break;
         }
-        if batch_mutated {
-            if let Some(failure) = hooks.diagnostics.run_diagnostics(workspace_root).await {
-                history.push(Message::new(
-                    MessageRole::System,
-                    vec![Block::text(format!("[Diagnostics failure]\n{failure}"))],
-                ));
-            }
+        if batch_mutated
+            && let Some(failure) = hooks.diagnostics.run_diagnostics(workspace_root).await
+        {
+            history.push(Message::new(
+                MessageRole::System,
+                vec![Block::text(format!("[Diagnostics failure]\n{failure}"))],
+            ));
         }
         for steered in hooks.steer.poll_steer() {
             let mut msg = Message::user_text(steered);
@@ -664,6 +719,10 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
     }
     stats.idle_ms = idle_ms;
     stats.active_ms = elapsed_ms(turn_started).saturating_sub(idle_ms);
+    hooks.reporter.report(crate::hooks::StreamEvent::TurnDone {
+        status: format!("{turn_status:?}"),
+        stats: stats.clone(),
+    });
     Ok(TurnOutcome {
         status: turn_status,
         verification,
@@ -677,17 +736,41 @@ fn push_delta(
     pending: &mut Option<PendingBlock>,
     kind: PendingKind,
     text: &str,
+    reporter: &dyn crate::hooks::StreamReporter,
 ) {
     match pending.as_mut() {
-        Some(p) if p.kind == kind => p.text.push_str(text),
+        Some(p) if p.kind == kind => {
+            p.text.push_str(text);
+            report_delta(reporter, kind, text, p.started_at);
+        }
         _ => {
             if let Some(p) = pending.take() {
                 assistant.as_mut().unwrap().blocks.push(p.into_block());
             }
             let mut p = PendingBlock::new(kind);
             p.text.push_str(text);
+            report_delta(reporter, kind, text, p.started_at);
             *pending = Some(p);
         }
+    }
+}
+
+fn report_delta(
+    reporter: &dyn crate::hooks::StreamReporter,
+    kind: PendingKind,
+    text: &str,
+    started_at: chrono::DateTime<Utc>,
+) {
+    use crate::hooks::StreamEvent;
+    match kind {
+        PendingKind::Text => reporter.report(StreamEvent::TextDelta {
+            text: text.to_string(),
+            started_at,
+        }),
+        PendingKind::Thinking => reporter.report(StreamEvent::ThinkingDelta {
+            text: text.to_string(),
+            started_at,
+        }),
     }
 }
 

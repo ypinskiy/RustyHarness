@@ -1,36 +1,22 @@
+#![allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 //! Tauri shell: window, commands, and event plumbing.
 //!
-//! Phase 1: one [`health_check`] command proving the backend is
-//! alive, plus startup initialization of logging and global-path
-//! resolution. Real commands (workspaces, sessions, send, …)
-//! land in Phase 6.
+//! Phase 6 wires the backend: workspaces, sessions, tools
+//! (seeded + discovered + MCP), providers, streaming runs via
+//! `Channel`s, approvals/`ask_user` round-trips, and export.
 
-use serde::Serialize;
+mod commands;
+mod run;
+mod state;
+mod tools;
+
+use std::sync::Arc;
 
 use harness_core::init_logging;
 use store::GlobalPaths;
+use tauri::Manager;
 
-/// Health-check payload returned to the frontend.
-#[derive(Debug, Serialize)]
-pub struct HealthCheck {
-    pub ok: bool,
-    /// Workspace crate version.
-    pub version: &'static str,
-    /// Resolved global data directory (ADR 0013), if resolvable.
-    pub global_dir: Option<String>,
-}
-
-/// Prove the Rust backend is alive and initialized.
-#[tauri::command]
-fn health_check() -> HealthCheck {
-    HealthCheck {
-        ok: true,
-        version: env!("CARGO_PKG_VERSION"),
-        global_dir: GlobalPaths::resolve()
-            .ok()
-            .map(|p| p.root().display().to_string()),
-    }
-}
+use crate::state::Backend;
 
 /// Run the Tauri application (blocking).
 ///
@@ -49,7 +35,63 @@ pub fn run() {
     }
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![health_check])
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let backend =
+                Arc::new(Backend::init().map_err(|e| -> Box<dyn std::error::Error> { e })?);
+            let global_dir = backend.global_dir.clone();
+            let resource_dir = app.path().resource_dir().ok();
+            let config_text = std::fs::read_to_string(global_dir.join("config.toml")).ok();
+            let backend_for_tools = backend.clone();
+            tauri::async_runtime::spawn(async move {
+                let loaded = crate::tools::load(
+                    &global_dir,
+                    resource_dir.as_deref(),
+                    config_text.as_deref(),
+                )
+                .await;
+                *backend_for_tools.tools.lock().unwrap() = loaded;
+            });
+            app.manage(backend);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::health_check,
+            commands::list_workspaces,
+            commands::add_workspace,
+            commands::rename_workspace,
+            commands::remove_workspace,
+            commands::select_workspace,
+            commands::list_sessions,
+            commands::create_session,
+            commands::load_session,
+            commands::rename_session,
+            commands::delete_session,
+            commands::fork_session,
+            commands::export_session,
+            commands::send_message,
+            commands::cancel_run,
+            commands::enqueue_message,
+            commands::dequeue_message,
+            commands::steer_message,
+            commands::answer_approval,
+            commands::answer_ask_user,
+            commands::list_providers,
+            commands::save_provider,
+            commands::delete_provider,
+            commands::set_api_key,
+            commands::list_models,
+            commands::get_settings,
+            commands::set_settings,
+            commands::list_tools,
+            commands::set_tool_enabled,
+            commands::restore_builtin_tool,
+            commands::list_skills,
+            commands::set_skill_enabled,
+            commands::pick_folder,
+            commands::list_files,
+            commands::context_window,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running rustyharness");
 }

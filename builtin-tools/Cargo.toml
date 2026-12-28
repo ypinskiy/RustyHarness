@@ -2,7 +2,7 @@
 name = "builtin-tools"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.92"
 license = "MIT"
 description = "Seeded built-in tools for RustyHarness (one binary + tool.json per tool)"
 autobins = false
