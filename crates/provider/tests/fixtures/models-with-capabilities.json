@@ -1,0 +1,20 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "reasoning-128k",
+      "object": "model",
+      "context_window": 128000,
+      "max_output_tokens": 4096,
+      "supports_tools": true,
+      "supports_reasoning": true,
+      "supports_vision": false
+    },
+    {
+      "id": "plain-32k",
+      "object": "model",
+      "context_length": 32768,
+      "capabilities": ["tools", "vision"]
+    }
+  ]
+}

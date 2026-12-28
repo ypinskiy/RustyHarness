@@ -114,22 +114,22 @@ reference; this file is the execution order.
 
 ## Phase 2 — Provider layer (headless, no UI yet)
 
-- [ ] Define `provider` types: `ProviderConfig`, `ModelInfo`,
+- [x] Define `provider` types: `ProviderConfig`, `ModelInfo`,
       `ChatRequest`, `ChatChunk` (text / reasoning / tool-call deltas /
       finish / error), `ThinkingLevel` enum (`Off/Low/Medium/High/Max`).
-- [ ] `ChatProvider` trait: `list_models`, `test_connection`,
+- [x] `ChatProvider` trait: `list_models`, `test_connection`,
       `chat_stream` (async, `reqwest` + SSE parsing).
-- [ ] Implement `OpenAiCompatibleProvider`: `GET /models`,
+- [x] Implement `OpenAiCompatibleProvider`: `GET /models`,
       `POST /chat/completions` with `stream: true`, tool definitions,
       header injection.
-- [ ] Thinking-level → request-param translation table (from ADR 0002);
+- [x] Thinking-level → request-param translation table (from ADR 0002);
       **omit** unknown fields. Unit tests per mapping.
-- [ ] Capture context-window size on `ModelInfo` (`context_window`,
+- [x] Capture context-window size on `ModelInfo` (`context_window`,
       from `/models` when reported, else `None`) and provider usage
       (`prompt_tokens`/`completion_tokens`) on the stream-finish chunk —
       both feed compaction's estimate (PLAN §4.7). Tests with fixtures
       that do and do not include them.
-- [ ] Capability probing at select time (PLAN §3.26):
+- [x] Capability probing at select time (PLAN §3.26):
       `ModelCapabilities { context_window, max_output_tokens,
       supports_tools, supports_reasoning, supports_vision }` on
       `ModelInfo`; infer from `/models` metadata, cache in config,
@@ -137,12 +137,12 @@ reference; this file is the execution order.
       block selection and Settings overrides always win. Aggregate
       usage per request into per-turn token records (§3.24). Tests
       with fixtures that do/don't report capabilities.
-- [ ] Handle: partial JSON tool-call deltas (reassemble by `index`),
+- [x] Handle: partial JSON tool-call deltas (reassemble by `index`),
       `reasoning_content` and `reasoning` delta shapes, non-2xx errors,
       mid-stream disconnects (surface as typed error, keep partial text).
-- [ ] Mock HTTP server tests (wiremock or similar) using Phase 0
+- [x] Mock HTTP server tests (wiremock or similar) using Phase 0
       fixtures: text, reasoning, tool calls, malformed chunks, HTTP 401.
-- [ ] **QA:** integration test drives a full streamed completion with a
+- [x] **QA:** integration test drives a full streamed completion with a
       tool call against the mock server.
 
 ## Phase 3 — Harness core: agent loop + tool registry interface
