@@ -1,0 +1,211 @@
+//! System-prompt builder: base instructions + context files +
+//! always-on skills + PROJECT.md/SCRATCH.md + harness-file duties
+//! (PLAN §3.17, §4.2). Phase 4 fills the sources (skills/context
+//! discovery); Phase 3 establishes the assembly and caps.
+//!
+//! Scratch/project files are size-capped so a runaway file cannot
+//! blow the context window; overflow is marked, not silent.
+
+use std::collections::BTreeMap;
+
+pub const DEFAULT_FILE_CAP_CHARS: usize = 8_000;
+
+#[derive(Debug, Clone, Default)]
+pub struct PromptSources {
+    /// Hand-authored context files, in injection order
+    /// (global first, then project; Phase 4 discovery).
+    pub context_files: Vec<(String, String)>,
+    /// `activation: always` skills: (name, body).
+    pub always_on_skills: Vec<(String, String)>,
+    /// Skill catalog for on-demand loading: (name, description).
+    pub available_skills: Vec<(String, String)>,
+    /// Contents of `.rustyharness/PROJECT.md`, if seeded.
+    pub project_file: Option<String>,
+    /// Contents of `.rustyharness/SCRATCH.md`, if seeded.
+    pub scratch_file: Option<String>,
+    pub file_cap_chars: usize,
+}
+
+impl PromptSources {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            file_cap_chars: DEFAULT_FILE_CAP_CHARS,
+            ..Default::default()
+        }
+    }
+}
+
+/// Base instructions, including the harness-file duties (§3.17).
+pub const BASE_INSTRUCTIONS: &str = "\
+You are RustyHarness, a coding agent working in a local project. \
+Use the available tools to read, edit, and run commands. \
+Work incrementally: read before editing, verify with tests or \
+builds when you change code, and ask the user with ask_user \
+rather than guessing when ambiguity would change the outcome.\n\n\
+Harness-managed project files (in .rustyharness/): keep TODO.md \
+up to date with your plan (check steps off as you finish them), \
+maintain SCRATCH.md with findings worth keeping in context, and \
+update PROJECT.md when scope or features change. Edits to these \
+three files do not need approval.\n\n\
+Tools listed as read-only run freely; other tools need approval. \
+When you finish a task, summarize what changed.";
+
+#[allow(clippy::format_push_string)]
+fn capped(label: &str, content: &str, cap: usize, out: &mut String) {
+    if content.len() > cap {
+        let cut = content
+            .char_indices()
+            .nth(cap)
+            .map_or(content.len(), |(i, _)| i);
+        out.push_str(&format!(
+            "## {label}\n\n{}\n\n… [truncated at {cap} chars]\n\n",
+            &content[..cut]
+        ));
+    } else {
+        out.push_str(&format!("## {label}\n\n{content}\n\n"));
+    }
+}
+
+#[allow(clippy::format_push_string)]
+/// Assemble the system prompt from `sources`.
+#[must_use]
+pub fn build_system_prompt(sources: &PromptSources) -> String {
+    let mut out = String::from(BASE_INSTRUCTIONS);
+    out.push_str("\n\n");
+
+    if !sources.available_skills.is_empty() {
+        out.push_str("## Available skills\n\n");
+        out.push_str(
+            "Load a skill's full instructions with the load_skill tool when it looks relevant:\n\n",
+        );
+        for (name, description) in &sources.available_skills {
+            out.push_str(&format!("- `{name}` — {description}\n"));
+        }
+        out.push('\n');
+    }
+
+    for (name, body) in &sources.always_on_skills {
+        out.push_str(&format!("## Skill: {name}\n\n{body}\n\n"));
+    }
+
+    for (name, content) in &sources.context_files {
+        capped(
+            &format!("Context: {name}"),
+            content,
+            sources.file_cap_chars,
+            &mut out,
+        );
+    }
+
+    if let Some(project) = &sources.project_file {
+        capped(
+            "Project summary (PROJECT.md)",
+            project,
+            sources.file_cap_chars,
+            &mut out,
+        );
+    }
+    if let Some(scratch) = &sources.scratch_file {
+        capped(
+            "Working memory (SCRATCH.md)",
+            scratch,
+            sources.file_cap_chars,
+            &mut out,
+        );
+    }
+    out
+}
+
+/// Estimate tokens as `chars / 4` over serialized messages.
+/// Compaction uses provider `usage` when available; this estimate
+/// (labelled "(est.)") is the fallback (ADR 0006).
+#[must_use]
+pub fn estimate_tokens(messages: &[crate::model::Message]) -> usize {
+    let chars: usize = messages
+        .iter()
+        .flat_map(|m| m.blocks.iter())
+        .map(|b| match b {
+            crate::model::Block::Text { text, .. } | crate::model::Block::Thinking { text, .. } => {
+                text.len()
+            }
+            crate::model::Block::ToolCall { args, .. } => args.to_string().len(),
+            crate::model::Block::ToolResult { content, .. } => content.len(),
+        })
+        .sum();
+    chars.div_ceil(4)
+}
+
+/// Render an attachment into a text block for the user message.
+#[must_use]
+pub fn attachment_block_text(name: &str, content: &str) -> String {
+    format!("--- Attachment: {name} ---\n{content}")
+}
+
+/// Deduplicate (name, content) context entries, keeping the last
+/// occurrence — used by Phase 4 discovery when a project file
+/// replaces a global one with the same filename.
+#[must_use]
+pub fn dedupe_by_name(entries: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    for (name, content) in entries {
+        by_name.insert(name, content);
+    }
+    by_name.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_includes_base_duties_and_sources() {
+        let sources = PromptSources {
+            context_files: vec![("global.md".into(), "global context".into())],
+            always_on_skills: vec![("rust-style".into(), "use rustfmt".into())],
+            available_skills: vec![("testing".into(), "write tests".into())],
+            project_file: Some("Project overview".into()),
+            scratch_file: Some("found X".into()),
+            file_cap_chars: 8000,
+        };
+        let prompt = build_system_prompt(&sources);
+        assert!(prompt.contains("Harness-managed project files"));
+        assert!(prompt.contains("`testing` — write tests"));
+        assert!(prompt.contains("## Skill: rust-style"));
+        assert!(prompt.contains("global context"));
+        assert!(prompt.contains("Project summary (PROJECT.md)"));
+        assert!(prompt.contains("found X"));
+    }
+
+    #[test]
+    fn oversized_file_is_capped_with_marker() {
+        let sources = PromptSources {
+            scratch_file: Some("x".repeat(100)),
+            file_cap_chars: 10,
+            ..Default::default()
+        };
+        let prompt = build_system_prompt(&sources);
+        assert!(prompt.contains("… [truncated at 10 chars]"));
+        assert!(
+            prompt.contains(&format!("{}x", "")),
+            "scratch section present"
+        );
+        assert!(prompt.contains("xxxxxxxxxx\n"), "exactly 10 chars kept");
+        assert!(!prompt.contains("xxxxxxxxxxx"), "11th char must be cut");
+    }
+
+    #[test]
+    fn estimate_tokens_is_chars_over_four_rounded_up() {
+        let messages = vec![crate::model::Message::user_text("12345678")];
+        assert_eq!(estimate_tokens(&messages), 2);
+    }
+
+    #[test]
+    fn dedupe_by_name_keeps_last() {
+        let out = dedupe_by_name(vec![
+            ("a.md".into(), "global".into()),
+            ("a.md".into(), "project".into()),
+        ]);
+        assert_eq!(out, vec![("a.md".to_string(), "project".to_string())]);
+    }
+}

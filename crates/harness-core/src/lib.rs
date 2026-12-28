@@ -1,13 +1,32 @@
-//! Harness core: shared error type, logging setup, and (from Phase 3)
-//! the agent loop, message/block model, and system-prompt builder.
+//! Harness core: shared error type, logging, the message/block
+//! model, tool registry, agent loop, and system-prompt builder.
 //!
-//! Phase 1 establishes the foundations every other crate builds on:
-//! [`HarnessError`] (the shared `thiserror` type) and
-//! [`init_logging`] (structured `tracing` with a file subscriber under
-//! `<global-dir>/logs/`). The agent loop lands in Phase 3.
+//! The loop is headless-testable: a `ChatProvider` (Phase 2), a
+//! `ToolRegistry` of whatever tools were discovered, an
+//! `Approver`, and `Hooks` for checkpoints / `ask_user` / steer /
+//! diagnostics / compaction. All file and shell tools are folder
+//! tools discovered by the `tools` crate (Phase 3.5); only
+//! `load_skill` and `ask_user` are harness-internal.
 
+pub mod approval;
+pub mod cancellation;
 pub mod error;
+pub mod hooks;
 pub mod logging;
+pub mod loop_;
+pub mod model;
+pub mod prompt;
+pub mod tool;
 
+pub use approval::{
+    ApprovalDecision, ApprovalRequest, Approver, AutoApproveApprover, DenyAllApprover,
+    SessionApprover,
+};
+pub use cancellation::CancellationToken;
 pub use error::{HarnessError, Result};
+pub use hooks::{Hooks, VerificationStatus};
 pub use logging::init_logging;
+pub use loop_::{LoopConfig, LoopHooks, TurnInput, TurnOutcome, TurnStats, TurnStatus, run_turn};
+pub use model::{Block, Message, MessageRole, ToolCallStatus};
+pub use prompt::{PromptSources, build_system_prompt, estimate_tokens};
+pub use tool::{LoadSkillTool, SkillProvider, Tool, ToolContext, ToolOutput, ToolRegistry};

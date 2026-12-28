@@ -357,8 +357,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
  "serde",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -1320,11 +1322,19 @@ dependencies = [
 name = "harness-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "provider",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.27",
+ "tokio",
+ "tools",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
