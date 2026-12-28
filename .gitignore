@@ -13,6 +13,7 @@ frontend/dist/
 # Tauri
 /src-tauri/target/
 /src-tauri/gen/
+**/src-tauri/gen/
 
 # Spike throwaways keep their own target dirs ignored via the rule above;
 # spike Cargo.lock files are also ignored (regenerated on demand).
