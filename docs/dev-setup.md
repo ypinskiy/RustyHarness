@@ -46,6 +46,21 @@ None configured for Phase 0. Add one in Settings (Phase 9)
 with a key stored via the OS keyring (ADR 0004) — never in
 `config.toml` or in this repo.
 
+## Running the app (Phase 1)
+
+```bat
+cd src-tauri && cargo tauri dev   :: Vite on http://localhost:5173 + app window
+```
+
+`cargo tauri dev` runs `beforeDevCommand` from the workspace root,
+so `src-tauri/tauri.conf.json` uses `cd frontend && npm run dev`
+(not `../frontend`). In git-bash, invoke Cargo through
+`spikes\run.cmd` (loads `vcvars64.bat`) so `cl.exe` is on PATH;
+on Windows CI runners the MSVC toolset is already on PATH.
+Checks: `cargo fmt --all -- --check`, `cargo clippy --all-targets
+-- -D warnings`, `cargo test --workspace`; frontend:
+`cd frontend && npm ci && npm run lint && npm run test && npm run build`.
+
 ## Global directory
 
 Resolved with the `directories` crate as

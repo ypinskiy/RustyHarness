@@ -1,8 +1,9 @@
 # Rust
 /target/
 **/target/
-Cargo.lock
-!.gitkeep
+# Cargo.lock is committed: this is an application, not a library.
+# Spike crates are throwaways; their locks are regenerated on demand.
+spikes/**/Cargo.lock
 
 # Frontend
 node_modules/

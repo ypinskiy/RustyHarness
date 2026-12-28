@@ -95,19 +95,19 @@ reference; this file is the execution order.
 
 ## Phase 1 — Workspace skeleton (M1)
 
-- [ ] Create Cargo workspace (`Cargo.toml`) with crates: `harness-core`,
+- [x] Create Cargo workspace (`Cargo.toml`) with crates: `harness-core`,
       `provider`, `tools`, `store`, `skills`, `git`, `extensions`,
       `mcp` (PLAN §2). Use workspace-level `lints` and shared deps.
-- [ ] Create `src-tauri/` Tauri 2 shell: window, one health-check
+- [x] Create `src-tauri/` Tauri 2 shell: window, one health-check
       command, `cargo tauri dev` runs and shows a placeholder UI.
-- [ ] Create `frontend/` React 19 + Vite + TypeScript + Tailwind v4;
+- [x] Create `frontend/` React 19 + Vite + TypeScript + Tailwind v4;
       `npm run dev` + `npm run build` pass.
-- [ ] Shared error type + `thiserror`; structured logging (`tracing` +
+- [x] Shared error type + `thiserror`; structured logging (`tracing` +
       file subscriber under `<global-dir>/logs/`).
-- [ ] Path helpers: resolve global dir, workspace `.rustyharness/`,
+- [x] Path helpers: resolve global dir, workspace `.rustyharness/`,
       sessions dir, and the global `tools/` dir; create dirs lazily
       with correct error messages.
-- [ ] CI: GitHub Actions job — `cargo fmt --check`, `clippy -D
+- [x] CI: GitHub Actions job — `cargo fmt --check`, `clippy -D
       warnings`, `cargo test`, frontend lint + tests + build on
       Windows/macOS/Linux.
 - [ ] **QA:** `cargo tauri dev` launches; CI green on all three OSes.

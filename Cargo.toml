@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/harness-core",
+    "crates/provider",
+    "crates/tools",
+    "crates/store",
+    "crates/skills",
+    "crates/git",
+    "crates/extensions",
+    "crates/mcp",
+    "src-tauri",
+]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "deny"
+pedantic = "warn"
+nursery = "allow"
+
+[workspace.dependencies]
+# Shared dependencies — crates inherit with `*.workspace = true`.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+directories = "6"
+tempfile = "3"
+
+harness-core = { path = "crates/harness-core" }
+store = { path = "crates/store" }
+
+[profile.release]
+# Tauri shell profile (inherited by src-tauri).
+panic = "abort"
+lto = true
+codegen-units = 1
