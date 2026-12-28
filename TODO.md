@@ -147,56 +147,64 @@ reference; this file is the execution order.
 
 ## Phase 3 — Harness core: agent loop + tool registry interface
 
-- [ ] Define message/block model in `harness-core` (PLAN §5.3):
+> Completed 2026-12-28. Loop is headless-testable via `run_turn` with a
+> scripted provider; QA example: `cargo run -p harness-core --example headless_demo`.
+> Approval UX decision recorded in ADR 0014. Compaction hook, checkpoint/
+> diagnostics/steer/ask_user hooks are in place with no-op defaults;
+> real implementations land in Phases 6/8/9.5. Arg validation is a
+> `Tool::validate_args` hook (JSON Schema enforcement in Phase 3.5).
+
+
+- [x] Define message/block model in `harness-core` (PLAN §5.3):
       `Message { role, blocks }`, blocks: `text`, `thinking`,
       `tool_call`, `tool_result`. Serialize/deserialize tests.
-- [ ] Tool registry + trait: name, JSON-schema description, execute
+- [x] Tool registry + trait: name, JSON-schema description, execute
       returning text result + status + duration. The registry holds
       whatever the launch-time folder scan found — the harness has no
       hard-coded tool list. Only exception: `load_skill`, implemented
       in `harness-core` because it reads the in-memory skills registry
       (PLAN §3.16). All file/shell tools are folder tools (Phase 3.5).
-- [ ] Path safety is each tool's responsibility: the harness passes
+- [x] Path safety is each tool's responsibility: the harness passes
       the workspace as cwd + `RUSTYHARNESS_WORKSPACE` and does not
       special-case any tool; every tool (seeded or user-added) must
       resolve paths against it and reject `..` traversal (PLAN §4.5).
       Tests use a fake tool to prove the harness itself adds no
       special-casing.
-- [ ] Permission model is manifest-driven: `side_effects:
+- [x] Permission model is manifest-driven: `side_effects:
       "read-only"` tools auto-run; `mutating` (the default) tools
       require approval (once / session / deny); denials recorded as
       tool results. Decision on inline approve/deny vs modal
       (PLAN §9.5).
-- [ ] Agent loop (PLAN §4.2): build context (skills/context +
+- [x] Agent loop (PLAN §4.2): build context (skills/context +
       PROJECT.md/SCRATCH.md + attachments) → stream → validate args →
       approve → execute read-only batch in parallel / mutating calls
       sequentially → diagnostics pass → append `role: "tool"` results →
       repeat until stop or turn cap → verification gate → final answer.
       Cancellation token checked between chunks and tool batches.
-- [ ] Loop hooks (implemented here, wired to real subsystems later):
+- [x] Loop hooks (implemented here, wired to real subsystems later):
       checkpoint before the first mutating call of a turn (§3.34);
       `ask_user` internal tool that pauses the run and resumes with
       the answer as a tool result (§3.18, one pending at a time, pause
       time counts as idle); steer injection between batches (§3.33);
       system-prompt instructions to maintain TODO.md / SCRATCH.md /
       PROJECT.md (§3.17).
-- [ ] Elapsed-time instrumentation (PLAN §4.8): stamp `started_at` /
+- [x] Elapsed-time instrumentation (PLAN §4.8): stamp `started_at` /
       `finished_at` / `duration_ms` on every timed block — thinking,
       text, and tool calls — measured with `Instant`, persisted with
       the block. Streaming events carry `started_at` so the frontend
       can tick live; the final event carries the authoritative
       `duration_ms`. Tests: durations are set on success, failure, and
       cancellation.
-- [ ] Compaction hook point: check before each model request whether
+- [x] Compaction hook point: check before each model request whether
       the context estimate crosses the configured threshold; no-op
       (return "not needed") until the engine lands in Phase 9.5, but
       the check must already be in the loop, not bolted on later.
-- [ ] System-prompt builder: base instructions + context files +
+- [x] System-prompt builder: base instructions + context files +
       always-on skills + PROJECT.md/SCRATCH.md + harness-file duties
       (plumbing for Phase 4; stub sources now).
-- [ ] Tests: loop with mock provider + temp workspace — read file,
+- [x] Tests: loop with mock provider + temp workspace — read file,
       edit file, run shell, tool error recovery, cancellation mid-stream.
-- [ ] **QA:** headless example binary runs a scripted task end-to-end.
+- [x] **QA:** headless example binary runs a scripted task end-to-end.
 
 ## Phase 3.5 — Tool folders: seeded built-ins, discovery & execution
 
