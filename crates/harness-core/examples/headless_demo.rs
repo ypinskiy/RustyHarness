@@ -158,6 +158,11 @@ async fn main() -> harness_core::Result<()> {
                 Block::ToolResult { tool, content, .. } => {
                     println!("tool_result {tool}: {content}");
                 }
+                Block::Compaction {
+                    text, duration_ms, ..
+                } => {
+                    println!("compaction ({duration_ms:?}ms): {text}");
+                }
             }
         }
     }

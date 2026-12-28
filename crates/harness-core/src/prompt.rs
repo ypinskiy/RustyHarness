@@ -171,6 +171,7 @@ pub fn estimate_tokens(messages: &[crate::model::Message]) -> usize {
             }
             crate::model::Block::ToolCall { args, .. } => args.to_string().len(),
             crate::model::Block::ToolResult { content, .. } => content.len(),
+            crate::model::Block::Compaction { text, .. } => text.len(),
         })
         .sum();
     chars.div_ceil(4)

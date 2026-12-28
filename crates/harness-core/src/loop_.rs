@@ -105,6 +105,11 @@ pub enum TurnStatus {
 pub struct TurnStats {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
+    /// True when tokens were estimated (`chars / 4`) because
+    /// the provider reported no usage (PLAN §3.24).
+    pub estimated: bool,
+    /// Model used for this turn.
+    pub model: String,
     pub active_ms: u64,
     pub idle_ms: u64,
     pub tool_calls: usize,
@@ -272,8 +277,12 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
 ) -> Result<TurnOutcome> {
     let turn_started = Instant::now();
     let history_before = history.len();
-    let mut stats = TurnStats::default();
+    let mut stats = TurnStats {
+        model: input.model.clone(),
+        ..TurnStats::default()
+    };
     let mut idle_ms: u64 = 0;
+    let mut saw_usage = false;
     let mut mutated_any = false;
     let mut verified = false;
     let mut checkpoint_taken = false;
@@ -360,6 +369,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 ChatChunk::Finish { reason, usage } => {
                     finish_reason = Some(reason);
                     if let Some(usage) = usage {
+                        saw_usage = true;
                         stats.prompt_tokens += usage.prompt_tokens;
                         stats.completion_tokens += usage.completion_tokens;
                     }
@@ -556,13 +566,17 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             let decision = if skills::is_harness_file(workspace_root, &args) {
                 ApprovalDecision::Once
             } else {
-                approver
+                // Approval waits count as idle, not active (§3.23).
+                let pause_started = Instant::now();
+                let decision = approver
                     .approve(&ApprovalRequest {
                         tool: call.name.clone(),
                         args: args.clone(),
                         side_effects: tool.side_effects(),
                     })
-                    .await
+                    .await;
+                idle_ms += elapsed_ms(pause_started);
+                decision
             };
             if decision == ApprovalDecision::Deny {
                 let output = ToolOutput::error(format!("Denied by user: {}", call.name));
@@ -641,6 +655,13 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
     } else {
         crate::hooks::VerificationStatus::Unverified
     };
+    if !saw_usage {
+        // No provider usage this turn: fall back to a labelled
+        // estimate over the messages this turn produced (§3.24).
+        stats.estimated = true;
+        stats.prompt_tokens =
+            u32::try_from(estimate_tokens(&history[history_before..])).unwrap_or(u32::MAX);
+    }
     stats.idle_ms = idle_ms;
     stats.active_ms = elapsed_ms(turn_started).saturating_sub(idle_ms);
     Ok(TurnOutcome {

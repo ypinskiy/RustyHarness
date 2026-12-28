@@ -79,6 +79,23 @@ pub enum Block {
         #[serde(default)]
         is_error: bool,
     },
+    /// A compaction summary inserted in place of archived turns
+    /// (PLAN §5.3, Phase 9.5). The removed turns live in the
+    /// session's `archived_messages`.
+    Compaction {
+        text: String,
+        compacted_turn_count: usize,
+        kept_turn_count: usize,
+        model: String,
+        tokens_before: usize,
+        tokens_after: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at: Option<DateTime<Utc>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finished_at: Option<DateTime<Utc>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
 }
 
 impl Block {
@@ -114,6 +131,12 @@ impl Block {
                 ..
             }
             | Self::ToolCall {
+                started_at: s,
+                finished_at: f,
+                duration_ms: d,
+                ..
+            }
+            | Self::Compaction {
                 started_at: s,
                 finished_at: f,
                 duration_ms: d,

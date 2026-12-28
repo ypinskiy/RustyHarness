@@ -346,36 +346,46 @@ reference; this file is the execution order.
 
 ## Phase 5 — Sessions, persistence & export
 
-- [ ] `store` crate: workspace registry (add/remove/rename, last-opened
+> Implementation complete 2026-12-28: store crate (workspace
+> registry with stable UUIDs, atomic JSON session files,
+> compaction blocks + archived_messages, per-turn records
+> with estimated fallback, active/idle stats, tool-version
+> snapshots + resume warnings, fork, config.toml + keyring
+> with file fallback, Markdown/JSON/JSONL export). QA
+> bullet's app-restart and open-the-export exercise
+> remains for Phase 6.
+
+
+- [x] `store` crate: workspace registry (add/remove/rename, last-opened
       persistence) with stable `workspace_id` (UUID stored in registry,
       not derived from path so renames keep sessions).
-- [ ] Session store: one JSON file per session under
+- [x] Session store: one JSON file per session under
       `<global-dir>/sessions/<workspace_id>/`; atomic write
       (temp + rename); list/new/resume/delete/rename; title auto-
       generation from first user message.
-- [ ] Compaction state in the session file (PLAN §5.3): `compaction`
+- [x] Compaction state in the session file (PLAN §5.3): `compaction`
       blocks (summary, counts, model, token before/after, timing) and
       `archived_messages` for compacted turns. Persisting/resuming a
       compacted session must restore the summary in-context and the
       archive untouched. Tests: round-trip a compacted session.
-- [ ] Session stats & versioning (PLAN §3.23/§3.24/§3.32):
+- [x] Session stats & versioning (PLAN §3.23/§3.24/§3.32):
       `schema_version` on every session file; persist per-turn token
       usage (provider usage, else labelled estimate) and session
       `active_ms` / `idle_ms` (active = send → turn end minus
       approval/question pause time); record `tool_version` per call and
       a snapshot of versions used, computing resume warnings when a
       tool has changed version / been disabled / removed.
-- [ ] Fork session (PLAN §3.30): copy messages up to a chosen point
+- [x] Fork session (PLAN §3.30): copy messages up to a chosen point
       plus compaction state as of that point into a new session id
       ("Fork of …"); forked session independent thereafter.
-- [ ] Provider/settings persistence: `config.toml` via `directories`
+- [x] Provider/settings persistence: `config.toml` via `directories`
       crate; API keys via keyring (ADR 0004) with file fallback.
-- [ ] Export: Markdown (thinking/tool calls and compaction summaries
+- [x] Export: Markdown (thinking/tool calls and compaction summaries
       as `<details>`, elapsed times underneath each action), JSON
       (full structured, incl. `archived_messages` and block timing),
       JSONL (one message per line); all include workspace, provider/
       model, timestamps. Export is read-only.
-- [ ] Tests: round-trip save/load, atomic write, export format
+- [x] Tests: round-trip save/load, atomic write, export format
       snapshots, title generation.
 - [ ] **QA:** create a session with tool calls, restart app, resume it
       intact; export each format and open the files.

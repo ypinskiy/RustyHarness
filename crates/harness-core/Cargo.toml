@@ -25,5 +25,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 mcp = { path = "../mcp" }
+store = { path = "../store" }
 tempfile = { workspace = true }
 tokio = { workspace = true }
