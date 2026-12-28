@@ -283,16 +283,23 @@ reference; this file is the execution order.
 
 ## Phase 3.6 — MCP servers as tools
 
-- [ ] `mcp` crate: client per ADR 0009 (stdio + Streamable HTTP),
+> Implementation complete 2026-12-28: hand-rolled JSON-RPC 2.0 client
+> behind `McpClient` (stdio + Streamable HTTP; ADR 0009 addendum records
+> why `rmcp` was set aside). QA partially automated: the agent-loop test
+> drives an HTTP MCP server end-to-end; stdio is covered at client level
+> via the mock server binary. QA bullet remains for a stdio loop run.
+
+
+- [x] `mcp` crate: client per ADR 0009 (stdio + Streamable HTTP),
       `initialize` handshake, `list_tools`, `tools/call` over JSON-RPC.
-- [ ] Launch-time connection: initialize each enabled server from
+- [x] Launch-time connection: initialize each enabled server from
       `config.toml` `[mcp.servers.*]` (PLAN §5.6) before the first
       agent run; merge discovered tools into the registry as
       `mcp:<server>:<tool>` through the same validation, approval,
       truncation, elapsed, and version-recording pipeline as folder
       tools (§3.31). Connection failure disables only that server and
       is reported — the app still launches.
-- [ ] Tests against a mock MCP server: tool discovery, call + result
+- [x] Tests against a mock MCP server: tool discovery, call + result
       mapping, invalid args, server failure at launch, enable/disable.
 - [ ] **QA:** register a local stdio MCP server and drive one of its
       tools from a mock provider through the agent loop.

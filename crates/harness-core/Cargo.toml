@@ -23,5 +23,6 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+mcp = { path = "../mcp" }
 tempfile = { workspace = true }
 tokio = { workspace = true }
