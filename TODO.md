@@ -273,7 +273,7 @@ reference; this file is the execution order.
       protocol, env sanitization, timeout, approval tier by
       `side_effects`; unit tests for each seeded tool binary against
       a temp workspace.
-- [x] **QA:** fresh profile gets all seeded tools on first launch;
+- [ ] **QA:** fresh profile gets all seeded tools on first launch;
       edit a seeded tool's folder and confirm the change applies after
       restart; delete one and restore it from Settings → Tools; drop
       the sample custom tool in and drive it from a mock provider
