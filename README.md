@@ -91,6 +91,7 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
 
 ## Documentation
 
+- [SETTINGS.md](SETTINGS.md) — every editable setting, where it lives, and what it does
 - [docs/dev-setup.md](docs/dev-setup.md) — building from source
 - [docs/authoring-skills.md](docs/authoring-skills.md) — skills & context
 - [docs/authoring-tools.md](docs/authoring-tools.md) — tools (incl. the
