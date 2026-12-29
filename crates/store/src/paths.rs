@@ -232,11 +232,12 @@ mod tests {
         let g = GlobalPaths::resolve().expect("data dir resolves");
         // The `directories` crate lowercases the app name on
         // Linux, so compare case-insensitively.
-        assert!(g
-            .root()
-            .to_string_lossy()
-            .to_lowercase()
-            .contains(&APP_NAME.to_lowercase()));
+        assert!(
+            g.root()
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&APP_NAME.to_lowercase())
+        );
     }
 
     #[test]
