@@ -153,9 +153,11 @@ async fn environment_is_sanitized_and_workspace_injected() {
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content);
+    // The executor may inject the verbatim (\\?\-prefixed)
+    // form of the workspace path on Windows.
+    let workspace = dir.path().to_string_lossy().to_string();
     assert!(
-        out.content
-            .contains(&dir.path().to_string_lossy().to_string()),
+        out.content.contains(&workspace) || out.content.contains(&format!("\\\\?\\{workspace}")),
         "{}",
         out.content
     );

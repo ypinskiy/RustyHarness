@@ -3,7 +3,8 @@
 //! Global root: `directories::ProjectDirs::from("", "", "RustyHarness")`
 //! `.data_dir()` — `%APPDATA%\RustyHarness\data\` on Windows,
 //! `~/Library/Application Support/RustyHarness/` on macOS,
-//! `~/.local/share/RustyHarness/` on Linux (ADR 0013).
+//! `~/.local/share/rustyharness/` on Linux (ADR 0013; the
+//! `directories` crate lowercases the application name there).
 //!
 //! Directories are created **lazily** by [`ensure`]: resolving a
 //! path never touches the disk. Callers create only what they need
@@ -229,7 +230,13 @@ mod tests {
         // CI/desktop hosts always have a data dir; this test guards
         // against regressions in the ProjectDirs call shape (ADR 0013).
         let g = GlobalPaths::resolve().expect("data dir resolves");
-        assert!(g.root().to_string_lossy().contains(APP_NAME));
+        // The `directories` crate lowercases the app name on
+        // Linux, so compare case-insensitively.
+        assert!(g
+            .root()
+            .to_string_lossy()
+            .to_lowercase()
+            .contains(&APP_NAME.to_lowercase()));
     }
 
     #[test]
