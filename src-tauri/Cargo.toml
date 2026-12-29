@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait = "0.1"
+extensions = { path = "../crates/extensions" }
 git = { path = "../crates/git" }
 harness-core = { workspace = true }
 mcp = { path = "../crates/mcp" }

@@ -11,18 +11,21 @@ use std::{
 use crate::frontmatter::{Activation, parse_skill};
 
 /// Where a skill was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SkillSource {
     Global,
     Project,
+    /// Contributed by a global extension (PLAN §3.4).
+    Extension(String),
 }
 
 impl SkillSource {
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            SkillSource::Global => "global",
-            SkillSource::Project => "project",
+            SkillSource::Global => "global".to_string(),
+            SkillSource::Project => "project".to_string(),
+            SkillSource::Extension(id) => format!("extension:{id}"),
         }
     }
 }
@@ -116,26 +119,43 @@ pub fn discover<S: std::hash::BuildHasher>(
     workspace_root: &Path,
     disabled: &HashSet<String, S>,
 ) -> SkillReport {
+    discover_with_extensions(global_dir, workspace_root, disabled, &[])
+}
+
+/// Discover skills, then scan enabled extension skill roots
+/// (lowest precedence: user/global/project skills shadow
+/// extension skills of the same name).
+#[must_use]
+pub fn discover_with_extensions<S: std::hash::BuildHasher>(
+    global_dir: &Path,
+    workspace_root: &Path,
+    disabled: &HashSet<String, S>,
+    extension_roots: &[(String, PathBuf)],
+) -> SkillReport {
     let mut report = SkillReport::default();
     let mut seen: HashMap<String, SkillSource> = HashMap::new();
-    for (dir, source) in [
+    let mut roots: Vec<(PathBuf, SkillSource)> = vec![
         (global_dir.join("skills"), SkillSource::Global),
         (
             workspace_root.join(".rustyharness").join("skills"),
             SkillSource::Project,
         ),
-    ] {
-        for path in markdown_files(&dir) {
-            let Some(skill) = load_skill_file(&path, source, &mut report.warnings) else {
+    ];
+    for (id, dir) in extension_roots {
+        roots.push((dir.clone(), SkillSource::Extension(id.clone())));
+    }
+    for (dir, source) in &roots {
+        for path in markdown_files(dir) {
+            let Some(skill) = load_skill_file(&path, source.clone(), &mut report.warnings) else {
                 continue;
             };
             if disabled.contains(&skill.name) {
                 report.disabled.push(skill.name.clone());
-                seen.insert(skill.name.clone(), source);
+                seen.insert(skill.name.clone(), source.clone());
                 continue;
             }
             if let Some(previous) = seen.get(&skill.name) {
-                if *previous == SkillSource::Global && source == SkillSource::Project {
+                if *previous == SkillSource::Global && *source == SkillSource::Project {
                     report.warnings.push(format!(
                         "project skill {:?} overrides global skill of the same name",
                         skill.name
@@ -144,12 +164,12 @@ pub fn discover<S: std::hash::BuildHasher>(
                     report.warnings.push(format!(
                         "duplicate skill {:?} in {} folder; keeping the first",
                         skill.name,
-                        source.label()
+                        source.clone().label()
                     ));
                     continue;
                 }
             }
-            seen.insert(skill.name.clone(), source);
+            seen.insert(skill.name.clone(), source.clone());
             if let Some(existing) = report.skills.iter_mut().find(|s| s.name == skill.name) {
                 *existing = skill;
             } else {

@@ -9,18 +9,21 @@ use std::path::{Path, PathBuf};
 /// Default total context budget (16 KiB).
 pub const DEFAULT_CONTEXT_BUDGET_BYTES: usize = 16 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextSource {
     Global,
     Project,
+    /// Contributed by a global extension (PLAN §3.4).
+    Extension(String),
 }
 
 impl ContextSource {
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            ContextSource::Global => "global",
-            ContextSource::Project => "project",
+            ContextSource::Global => "global".to_string(),
+            ContextSource::Project => "project".to_string(),
+            ContextSource::Extension(id) => format!("extension:{id}"),
         }
     }
 }
@@ -52,14 +55,31 @@ pub fn load_context(
     workspace_root: &Path,
     budget_bytes: usize,
 ) -> ContextReport {
+    load_context_with_extensions(global_dir, workspace_root, budget_bytes, &[])
+}
+
+/// Load context files, then scan enabled extension context
+/// roots (lowest precedence: user/project files shadow
+/// extension files of the same name).
+#[must_use]
+pub fn load_context_with_extensions(
+    global_dir: &Path,
+    workspace_root: &Path,
+    budget_bytes: usize,
+    extension_roots: &[(String, PathBuf)],
+) -> ContextReport {
     let mut by_name: Vec<ContextFile> = Vec::new();
-    for (dir, source) in [
+    let mut roots: Vec<(PathBuf, ContextSource)> = vec![
         (global_dir.join("context"), ContextSource::Global),
         (
             workspace_root.join(".rustyharness").join("context"),
             ContextSource::Project,
         ),
-    ] {
+    ];
+    for (id, dir) in extension_roots {
+        roots.push((dir.clone(), ContextSource::Extension(id.clone())));
+    }
+    for (dir, source) in roots {
         for path in context_files(&dir) {
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
@@ -73,13 +93,13 @@ pub fn load_context(
                 *existing = ContextFile {
                     name,
                     content,
-                    source,
+                    source: source.clone(),
                 };
             } else {
                 by_name.push(ContextFile {
                     name,
                     content,
-                    source,
+                    source: source.clone(),
                 });
             }
         }

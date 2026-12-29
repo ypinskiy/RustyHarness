@@ -630,14 +630,27 @@ reference; this file is the execution order.
 
 ## Phase 10 — Extensions (global)
 
-- [ ] `extensions` crate: scan `<global-dir>/extensions/*/extension.json`;
+> Implementation complete 2026-12-28: `extensions` crate
+> scanning `<global-dir>/extensions/*/extension.json`
+> with manifest validation, persisted enable/disable
+> (`extensions.json`, wins over manifest default);
+> enabled extensions' skills/context merged into
+> Phase 4 discovery via SkillSource::Extension(id) /
+> ContextSource::Extension(id) with user skills taking
+> precedence; contributed tool definitions surfaced
+> (never executed). Extensions tab in Settings with
+> warnings. QA bullet (hand-written sample extension)
+> remains manual.
+
+
+- [x] `extensions` crate: scan `<global-dir>/extensions/*/extension.json`;
       validate manifest (id/name/version), list enabled/disabled.
-- [ ] Contributed skills/context merged into Phase 4 discovery with
+- [x] Contributed skills/context merged into Phase 4 discovery with
       source = extension id; contributed tool definitions surfaced
       (execution only if declarative-safe, per ADR 0005).
-- [ ] Extensions tab in Settings: list, enable/disable (persisted),
+- [x] Extensions tab in Settings: list, enable/disable (persisted),
       invalid-manifest warnings.
-- [ ] Tests: valid/invalid manifests, enable/disable persistence,
+- [x] Tests: valid/invalid manifests, enable/disable persistence,
       contribution merging and precedence vs user skills.
 - [ ] **QA:** hand-write a sample extension with a skill; confirm it
       loads, disables cleanly, and survives restart.

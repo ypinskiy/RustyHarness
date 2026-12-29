@@ -5,6 +5,7 @@ import {
   duplicateProvider,
   fetchModels,
   getSettings,
+  listExtensions,
   listMcpServers,
   listTools,
   openToolsFolder,
@@ -15,6 +16,7 @@ import {
   setApiKey,
   setCompaction,
   setDiagnostics,
+  setExtensionEnabled,
   setMcpEnabled,
   setSettings,
   setToolEnabled,
@@ -32,7 +34,7 @@ import {
 } from "../lib/api";
 
 
-type Tab = "providers" | "tools" | "compaction" | "mcp" | "diagnostics" | "general";
+type Tab = "providers" | "tools" | "compaction" | "mcp" | "extensions" | "diagnostics" | "general";
 
 interface SettingsViewProps {
   onClose: () => void;
@@ -74,6 +76,7 @@ export default function SettingsView({ onClose, onSaved }: SettingsViewProps) {
             ["tools", "Tools"],
             ["compaction", "Compaction"],
             ["mcp", "MCP"],
+            ["extensions", "Extensions"],
             ["diagnostics", "Diagnostics"],
             ["general", "General"],
           ] as [Tab, string][]
@@ -105,6 +108,7 @@ export default function SettingsView({ onClose, onSaved }: SettingsViewProps) {
         <CompactionTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
       )}
       {tab === "mcp" && <McpTab />}
+      {tab === "extensions" && <ExtensionsTab />}
       {tab === "diagnostics" && (
         <DiagnosticsTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
       )}
@@ -571,6 +575,52 @@ function McpTab() {
           Add server
         </button>
       </form>
+    </div>
+  );
+}
+
+function ExtensionsTab() {
+  const [view, setView] = useState<{ extensions: import("../lib/api").ExtensionView[]; warnings: string[] }>({ extensions: [], warnings: [] });
+  const reload = () => void listExtensions().then(setView);
+  useEffect(reload, []);
+  return (
+    <div>
+      <p className="mb-3 text-sm text-neutral-500">
+        Global, declarative only — extensions contribute skills, context files, and tool definitions.
+        They never execute code. Enable/disable applies to new turns immediately.
+      </p>
+      {view.warnings.map((warning) => (
+        <p key={warning} role="alert" className="mb-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+          {warning}
+        </p>
+      ))}
+      {view.extensions.length === 0 && <p className="text-sm text-neutral-500">No extensions installed.</p>}
+      <ul>
+        {view.extensions.map((extension) => (
+          <li key={extension.id} className="mb-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+            <div className="flex items-center gap-2">
+              <div>
+                <span className="font-semibold">{extension.name}</span>{" "}
+                <span className="font-mono text-xs text-neutral-500">v{extension.version}</span>
+                <div className="text-xs text-neutral-500">{extension.description}</div>
+              </div>
+              <label className="ml-auto flex items-center gap-1 text-sm">
+                <input
+                  type="checkbox"
+                  checked={extension.enabled}
+                  onChange={(e) => void setExtensionEnabled(extension.id, e.target.checked).then(reload)}
+                />
+                Enabled
+              </label>
+            </div>
+            {extension.tool_definitions.length > 0 && (
+              <p className="mt-1 text-xs text-neutral-500">
+                Tool definitions (not executable): {extension.tool_definitions.map((tool) => tool.name).join(", ")}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

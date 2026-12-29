@@ -1159,6 +1159,51 @@ pub fn open_tools_folder(backend: State<'_, Arc<Backend>>) -> Result<(), String>
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+pub struct ExtensionView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub enabled: bool,
+    pub tool_definitions: Vec<extensions::ExtensionTool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExtensionsView {
+    pub extensions: Vec<ExtensionView>,
+    pub warnings: Vec<String>,
+}
+
+#[tauri::command]
+pub fn list_extensions(backend: State<'_, Arc<Backend>>) -> ExtensionsView {
+    let report = extensions::discover(&backend.global_dir);
+    ExtensionsView {
+        extensions: report
+            .extensions
+            .into_iter()
+            .map(|extension| ExtensionView {
+                tool_definitions: extension.tool_definitions().to_vec(),
+                id: extension.id,
+                name: extension.name,
+                version: extension.version,
+                description: extension.description,
+                enabled: extension.enabled,
+            })
+            .collect(),
+        warnings: report.warnings,
+    }
+}
+
+#[tauri::command]
+pub fn set_extension_enabled(
+    backend: State<'_, Arc<Backend>>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    extensions::set_enabled(&backend.global_dir, &id, enabled).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn restore_builtin_tool(
     app: AppHandle,
@@ -1202,7 +1247,7 @@ pub fn list_skills(
             name: skill.name.clone(),
             description: skill.description.clone(),
             activation: format!("{:?}", skill.activation).to_lowercase(),
-            source: skill.source.label().to_string(),
+            source: skill.source.clone().label(),
             enabled: true,
         })
         .collect();

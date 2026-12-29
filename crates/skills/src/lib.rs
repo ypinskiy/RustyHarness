@@ -21,11 +21,14 @@ pub mod watch;
 pub use config::{load_disabled, save_disabled, set_enabled};
 pub use context::{
     ContextFile, ContextReport, ContextSource, DEFAULT_CONTEXT_BUDGET_BYTES, load_context,
+    load_context_with_extensions,
 };
 pub use frontmatter::{Activation, ParsedSkill, SkillFrontmatter, parse_skill};
 pub use project::{
     HARNESS_FILES, PROJECT_TEMPLATE, ProjectSeedReport, SCRATCH_TEMPLATE, TODO_TEMPLATE, TodoItem,
     is_harness_file, normalize_lexical, parse_todos, read_project_files, seed_project_files,
 };
-pub use skill::{Skill, SkillRegistry, SkillReport, SkillSource, discover};
+pub use skill::{
+    Skill, SkillRegistry, SkillReport, SkillSource, discover, discover_with_extensions,
+};
 pub use watch::{LoadedChange, watch};

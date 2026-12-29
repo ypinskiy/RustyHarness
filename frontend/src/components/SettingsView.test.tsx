@@ -110,3 +110,35 @@ describe("SettingsView", () => {
     );
   });
 });
+
+import { render as render2, screen as screen2, waitFor as waitFor2 } from "@testing-library/react";
+import SettingsView2 from "./SettingsView";
+import { fireEvent as fireEvent2 } from "@testing-library/react";
+
+describe("Extensions tab", () => {
+  it("lists extensions and toggles enablement", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") return settingsFixture;
+      if (cmd === "list_extensions") {
+        return {
+          extensions: [
+            { id: "demo", name: "Demo", version: "1.0.0", description: "Demo extension", enabled: true, tool_definitions: [{ name: "ext_tool", description: "", version: "1.0.0", side_effects: "read-only", args_schema: {} }] },
+          ],
+          warnings: ["invalid manifest at C:\\extensions\\bad: missing `id`"],
+        };
+      }
+      return undefined;
+    });
+    render2(<SettingsView2 onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor2(() => expect(screen2.getByText("LM Studio")).toBeInTheDocument());
+    fireEvent2.click(screen2.getByRole("tab", { name: "Extensions" }));
+    await waitFor2(() => expect(screen2.getByText("Demo")).toBeInTheDocument());
+    expect(screen2.getByText(/invalid manifest/)).toBeInTheDocument();
+    expect(screen2.getByText(/ext_tool/)).toBeInTheDocument();
+    fireEvent2.click(screen2.getByRole("checkbox"));
+    await waitFor2(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_extension_enabled", { id: "demo", enabled: false }),
+    );
+  });
+});

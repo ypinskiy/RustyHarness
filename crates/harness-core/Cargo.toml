@@ -15,6 +15,7 @@ futures-util = { workspace = true }
 provider = { path = "../provider" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+extensions = { path = "../extensions" }
 skills = { path = "../skills" }
 thiserror = { workspace = true }
 tokio = { workspace = true }

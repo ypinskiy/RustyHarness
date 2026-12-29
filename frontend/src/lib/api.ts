@@ -416,6 +416,23 @@ export async function saveModelOverride(
   return invoke("save_model_override", { key, overrides });
 }
 
+export interface ExtensionView {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  tool_definitions: { name: string; description: string; version: string; side_effects: string; args_schema: unknown }[];
+}
+
+export async function listExtensions(): Promise<{ extensions: ExtensionView[]; warnings: string[] }> {
+  return invoke("list_extensions");
+}
+
+export async function setExtensionEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke("set_extension_enabled", { id, enabled });
+}
+
 export async function openToolsFolder(): Promise<void> {
   return invoke("open_tools_folder");
 }

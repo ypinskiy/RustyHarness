@@ -107,6 +107,8 @@ pub fn run() {
             commands::open_tools_folder,
             commands::compact_now,
             commands::compaction_status,
+            commands::list_extensions,
+            commands::set_extension_enabled,
             commands::list_tree,
             commands::git_status,
             commands::git_diff,

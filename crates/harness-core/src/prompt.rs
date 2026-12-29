@@ -6,7 +6,10 @@
 //! Scratch/project files are size-capped so a runaway file cannot
 //! blow the context window; overflow is marked, not silent.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use skills::Activation;
 
@@ -127,12 +130,37 @@ pub fn build_system_prompt(sources: &PromptSources) -> String {
 #[must_use]
 pub fn load_prompt_sources(global_dir: &Path, workspace_root: &Path) -> PromptSources {
     let disabled = skills::load_disabled(global_dir);
-    let report = skills::discover(global_dir, workspace_root, &disabled);
+    let extension_report = extensions::discover(global_dir);
+    let skill_roots: Vec<(String, PathBuf)> = extension_report
+        .extensions
+        .iter()
+        .filter(|extension| extension.enabled)
+        .flat_map(|extension| {
+            extension
+                .skill_roots()
+                .into_iter()
+                .map(move |dir| (extension.id.clone(), dir))
+        })
+        .collect();
+    let context_roots: Vec<(String, PathBuf)> = extension_report
+        .extensions
+        .iter()
+        .filter(|extension| extension.enabled)
+        .flat_map(|extension| {
+            extension
+                .context_roots()
+                .into_iter()
+                .map(move |dir| (extension.id.clone(), dir))
+        })
+        .collect();
+    let report =
+        skills::discover_with_extensions(global_dir, workspace_root, &disabled, &skill_roots);
     let registry = skills::SkillRegistry::from_report(&report);
-    let context = skills::load_context(
+    let context = skills::load_context_with_extensions(
         global_dir,
         workspace_root,
         skills::DEFAULT_CONTEXT_BUDGET_BYTES,
+        &context_roots,
     );
     let (project_file, scratch_file) = skills::read_project_files(workspace_root);
     PromptSources {
@@ -233,6 +261,56 @@ mod tests {
         );
         assert!(prompt.contains("xxxxxxxxxx\n"), "exactly 10 chars kept");
         assert!(!prompt.contains("xxxxxxxxxxx"), "11th char must be cut");
+    }
+
+    #[test]
+    fn extension_skills_merge_with_user_precedence() {
+        let global = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let ext_dir = global.path().join("extensions").join("demo");
+        std::fs::create_dir_all(ext_dir.join("skills")).unwrap();
+        std::fs::write(
+            ext_dir.join("extension.json"),
+            r#"{"id": "demo", "name": "Demo", "version": "1.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ext_dir.join("skills").join("shared.md"),
+            "---\nname: shared\ndescription: extension copy\nactivation: always\n---\n# Shared",
+        )
+        .unwrap();
+        std::fs::write(
+            ext_dir.join("skills").join("ext-only.md"),
+            "---\nname: ext-only\ndescription: only in extension\nactivation: always\n---\n# Ext",
+        )
+        .unwrap();
+        std::fs::create_dir_all(global.path().join("skills")).unwrap();
+        std::fs::write(
+            global.path().join("skills").join("shared.md"),
+            "---\nname: shared\ndescription: user copy\nactivation: always\n---\n# Shared user",
+        )
+        .unwrap();
+        let sources = load_prompt_sources(global.path(), workspace.path());
+        assert!(
+            sources
+                .always_on_skills
+                .iter()
+                .any(|(name, _)| name == "ext-only")
+        );
+        // User skill wins: the prompt carries the user body, not
+        // the extension copy.
+        assert!(
+            sources
+                .always_on_skills
+                .iter()
+                .any(|(name, body)| name == "shared" && body.contains("# Shared user"))
+        );
+        assert!(
+            !sources
+                .always_on_skills
+                .iter()
+                .any(|(_, body)| body == "# Shared")
+        );
     }
 
     #[test]
