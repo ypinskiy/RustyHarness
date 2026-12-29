@@ -185,7 +185,7 @@ function ProvidersTab({
       name: provider.name,
       base_url: provider.base_url,
       default_model: provider.default_model,
-      headers: {},
+      headers: provider.headers ?? {},
     });
     setApiKeyValue("");
     setModels([]);

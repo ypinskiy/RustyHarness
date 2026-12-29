@@ -42,7 +42,7 @@ const settingsFixture = {
     preserve_pending_tool_results: true,
   },
   providers: [
-    { id: "lmstudio", name: "LM Studio", base_url: "http://localhost:1234/v1", default_model: "qwen", has_key: true },
+    { id: "lmstudio", name: "LM Studio", base_url: "http://localhost:1234/v1", default_model: "qwen", has_key: true, headers: {} },
   ],
   model_overrides: {},
 };

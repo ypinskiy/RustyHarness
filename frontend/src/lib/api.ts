@@ -130,6 +130,7 @@ export interface ProviderView {
   base_url: string | null;
   default_model: string | null;
   has_key: boolean;
+  headers: Record<string, string>;
 }
 
 export interface ToolView {

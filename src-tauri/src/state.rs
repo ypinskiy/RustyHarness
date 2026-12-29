@@ -40,6 +40,10 @@ pub struct ProviderView {
     pub base_url: Option<String>,
     pub default_model: Option<String>,
     pub has_key: bool,
+    /// Custom headers, returned so editing a provider does not
+    /// silently wipe them (the edit form previously hardcoded
+    /// an empty map).
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 /// Serializable view of a loaded tool.

@@ -781,6 +781,7 @@ pub fn list_providers(backend: State<'_, Arc<Backend>>) -> Vec<ProviderView> {
             name: provider.name.clone(),
             base_url: provider.base_url.clone(),
             default_model: provider.default_model.clone(),
+            headers: provider.headers.clone(),
             has_key: provider.api_key_fallback.is_some()
                 || store::load_api_key(
                     &backend.global.config_file(),
@@ -927,6 +928,7 @@ pub fn duplicate_provider(
         name: display_name,
         base_url: source.base_url,
         default_model: source.default_model,
+        headers: source.headers.clone(),
         has_key: false,
     })
 }
@@ -1007,6 +1009,7 @@ pub fn get_settings(backend: State<'_, Arc<Backend>>) -> SettingsView {
                 name: provider.name.clone(),
                 base_url: provider.base_url.clone(),
                 default_model: provider.default_model.clone(),
+                headers: provider.headers.clone(),
                 has_key: provider.api_key_fallback.is_some()
                     || store::load_api_key(
                         &backend.global.config_file(),
