@@ -153,12 +153,22 @@ async fn environment_is_sanitized_and_workspace_injected() {
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content);
-    // Either side may carry the Windows verbatim (\\?\)
-    // prefix; compare with it stripped from both.
-    let workspace = dir.path().to_string_lossy().into_owned();
-    let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(&workspace);
-    let content = out.content.strip_prefix(r"\\?\").unwrap_or(&out.content);
-    assert!(content.contains(workspace), "{}", out.content);
+    // The executor injects the workspace path (possibly in
+    // verbatim or canonical form); assert on its final
+    // component, which proves injection without depending on
+    // path-prefix conventions.
+    let expected = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let first_line = out.content.lines().next().unwrap_or_default();
+    assert!(
+        first_line.ends_with(&expected),
+        "expected first line to end with {expected}: {}",
+        out.content
+    );
     assert!(
         out.content.contains("NO_SECRET"),
         "parent env must not leak: {}",
