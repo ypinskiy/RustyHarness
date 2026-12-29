@@ -38,12 +38,42 @@ pub struct GeneralSettings {
     pub default_thinking: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticsSettings {
+    #[serde(default = "default_true")]
+    pub auto_run: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_timeout() -> u64 {
+    120
+}
+
+impl Default for DiagnosticsSettings {
+    fn default() -> Self {
+        Self {
+            auto_run: true,
+            command: None,
+            timeout_seconds: 120,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub general: GeneralSettings,
     #[serde(default)]
     pub providers: Vec<ProviderConfig>,
+    #[serde(default)]
+    pub diagnostics: DiagnosticsSettings,
     /// `[mcp.servers.*]` passthrough (PLAN §5.6): parsed by the
     /// `mcp` crate, round-tripped here untouched.
     #[serde(default)]

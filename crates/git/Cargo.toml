@@ -9,4 +9,13 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
+git2 = { version = "0.20", features = ["vendored-libgit2", "https"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tools = { path = "../tools" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

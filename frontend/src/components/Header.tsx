@@ -12,10 +12,11 @@ interface HeaderProps {
   thinking: string;
   onThinkingChange: (level: string) => void;
   context: { used: number; total: number; estimated: boolean; breakdown: ContextBreakdown } | null;
+  onUndo?: () => void;
 }
 
 /** Header with provider/model/thinking pickers and the
- * context meter (PLAN §6). Switching applies next turn only. */
+ * context meter (PLAN Â§6). Switching applies next turn only. */
 export default function Header({
   providers,
   providerId,
@@ -26,6 +27,7 @@ export default function Header({
   thinking,
   onThinkingChange,
   context,
+  onUndo,
 }: HeaderProps) {
   return (
     <header className="flex items-center gap-3 border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
@@ -75,7 +77,16 @@ export default function Header({
           ))}
         </select>
       </label>
-      <div className="ml-auto">
+      <div className="ml-auto flex items-center gap-2">
+        {onUndo && (
+          <button
+            type="button"
+            onClick={onUndo}
+            className="rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700"
+          >
+            Undo last turn
+          </button>
+        )}
         {context && (
           <ContextMeter
             used={context.used}

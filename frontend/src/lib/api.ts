@@ -238,3 +238,37 @@ export async function listFiles(
 export async function getSettings(): Promise<SettingsView> {
   return invoke("get_settings");
 }
+
+export interface PathStatus {
+  path: string;
+  staged: boolean;
+}
+
+export interface RepoStatus {
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  staged: PathStatus[];
+  unstaged: PathStatus[];
+  untracked: PathStatus[];
+  changed_count: number;
+}
+
+export async function gitStatus(workspaceId: string): Promise<RepoStatus> {
+  return invoke("git_status", { workspaceId });
+}
+
+export async function gitDiff(
+  workspaceId: string,
+  path: string,
+  staged: boolean,
+): Promise<string> {
+  return invoke("git_diff", { workspaceId, path, staged });
+}
+
+export async function undoLastTurn(
+  workspaceId: string,
+  sessionId: string,
+): Promise<{ restored: string[]; unrestored: string[]; conflicts: string[] }> {
+  return invoke("undo_last_turn", { workspaceId, sessionId });
+}

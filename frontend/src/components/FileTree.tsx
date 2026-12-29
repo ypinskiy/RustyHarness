@@ -28,8 +28,14 @@ function saveCollapsed(set: Set<string>): void {
  * load on first expansion; collapse state persists. */
 export default function FileTree({
   load,
+  edited = new Set<string>(),
+  modified = new Set<string>(),
 }: {
   load: (path: string) => Promise<TreeEntry[]>;
+  /** Paths the session's agent edited (Phase 8 marks). */
+  edited?: Set<string>;
+  /** Paths modified per git status. */
+  modified?: Set<string>;
 }) {
   const [root, setRoot] = useState<TreeEntry[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -89,6 +95,16 @@ export default function FileTree({
               className="block truncate px-2 py-0.5 text-sm"
               style={{ paddingLeft: `${depth * 12 + 20}px` }}
             >
+              {edited.has(entry.path) && (
+                <span title="Edited by agent this session" className="mr-1 text-blue-600">
+                  ●
+                </span>
+              )}
+              {modified.has(entry.path) && !edited.has(entry.path) && (
+                <span title="Modified (git)" className="mr-1 text-amber-600">
+                  ●
+                </span>
+              )}
               {entry.name}
             </span>
           )}

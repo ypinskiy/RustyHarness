@@ -119,6 +119,61 @@ impl AskUserHandler for FrontendAskUser {
     }
 }
 
+/// Checkpoint hook: capture workspace state before the first
+/// mutating call of a turn (ADR 0010). Capture failures are
+/// logged, never fatal to the turn.
+pub struct CheckpointCapture {
+    backend: Arc<Backend>,
+    session_id: Uuid,
+    turn: usize,
+}
+
+#[async_trait]
+impl harness_core::hooks::CheckpointHook for CheckpointCapture {
+    async fn before_first_mutation(&self, workspace_root: &std::path::Path) {
+        let root = self.backend.global_dir.join("checkpoints");
+        if let Err(err) = git::capture(
+            workspace_root,
+            &root,
+            &self.session_id.to_string(),
+            self.turn,
+        ) {
+            tracing::warn!("checkpoint capture failed: {err}");
+        }
+    }
+}
+
+/// Diagnostics hook: detect + run the check command after
+/// mutating batches; inject failures into the next request
+/// (ADR 0011). Passes are silent.
+pub struct DiagnosticsRunner {
+    backend: Arc<Backend>,
+}
+
+#[async_trait]
+impl harness_core::hooks::DiagnosticsHook for DiagnosticsRunner {
+    async fn run_diagnostics(&self, workspace_root: &std::path::Path) -> Option<String> {
+        let settings = self.backend.config.lock().unwrap().diagnostics.clone();
+        if !settings.auto_run {
+            return None;
+        }
+        let command = if let Some(override_cmd) = &settings.command {
+            let mut parts = override_cmd.split_whitespace();
+            let program = parts.next()?.to_string();
+            git::CheckCommand {
+                program,
+                args: parts.map(str::to_string).collect(),
+            }
+        } else {
+            git::detect(workspace_root)?
+        };
+        match git::run(workspace_root, &command, settings.timeout_seconds).await {
+            Ok(result) => result.failure_text(),
+            Err(err) => Some(format!("[Diagnostics error] {err}")),
+        }
+    }
+}
+
 /// Steer source draining the backend's steer queue between
 /// tool batches.
 pub struct QueueSteer {
@@ -224,6 +279,14 @@ pub async fn run_turn_task(
             ask_user_channel.clone(),
         ));
         hooks.steer = Box::new(QueueSteer {
+            backend: backend.clone(),
+        });
+        hooks.checkpoint = Box::new(CheckpointCapture {
+            backend: backend.clone(),
+            session_id,
+            turn: session.turns.len() + 1,
+        });
+        hooks.diagnostics = Box::new(DiagnosticsRunner {
             backend: backend.clone(),
         });
         let mut input = TurnInput::new(user_text, model.clone());

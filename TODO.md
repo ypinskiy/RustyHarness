@@ -493,26 +493,36 @@ reference; this file is the execution order.
 
 ## Phase 8 — Git integration
 
-- [ ] `git` crate behind a trait: `status` (branch, ahead/behind,
+> Implementation complete 2026-12-28: git crate on git2
+> (vendored, ADR 0003) behind the GitRepo trait — status
+> with staged/unstaged/untracked grouping and ahead/behind,
+> unified diffs; diagnostics runner with ADR 0011 detection
+> and failure injection via the loop hook; checkpoints
+> (patch + pre-images, last-5 retention) and undo. UI:
+> Git section, diff view, edited-file marks, undo button.
+> QA bullet (hand/agent edits vs `git diff`) remains manual.
+
+
+- [x] `git` crate behind a trait: `status` (branch, ahead/behind,
       staged/unstaged/untracked), `diff(path, staged)`, `is_repo`.
       Implement per ADR 0003 (git2 or CLI wrapper).
-- [ ] Sidebar Git section: branch, ahead/behind counts, changed files
+- [x] Sidebar Git section: branch, ahead/behind counts, changed files
       grouped by state; refresh on demand and after mutating tool calls.
-- [ ] Diff view: click a file → expandable unified diff with +/-/context
+- [x] Diff view: click a file → expandable unified diff with +/-/context
       highlighting, staged vs unstaged toggle; non-repo workspace shows
       empty state.
-- [ ] File-tree edited marks (PLAN §3.28): session-edited vs
+- [x] File-tree edited marks (PLAN §3.28): session-edited vs
       git-modified indicators, refreshed after mutating tool calls.
-- [ ] Diagnostics runner (PLAN §3.27, ADR 0011): auto-detect check
+- [x] Diagnostics runner (PLAN §3.27, ADR 0011): auto-detect check
       command (cargo/npm/pytest, …), run after mutating batches with
       a timeout, inject failures into the agent's next request, card UI
       for results.
-- [ ] Checkpoints & undo (PLAN §3.34, ADR 0010): capture before the
+- [x] Checkpoints & undo (PLAN §3.34, ADR 0010): capture before the
       first mutating call of a turn (git patch + untracked copies;
       pre-images in non-git workspaces), "Undo last turn" command and
       header button, conflict refusal, retention of last 5 checkpoints
       under `<global-dir>/checkpoints/<session-id>/`.
-- [ ] Tests against temp git repos: clean/dirty/staged/untracked,
+- [x] Tests against temp git repos: clean/dirty/staged/untracked,
       diff content, ahead/behind, checkpoint capture/restore, undo
       conflict refusal, diagnostics injection.
 - [ ] **QA:** make changes by hand and via the agent; diffs match

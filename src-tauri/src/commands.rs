@@ -557,6 +557,83 @@ pub fn list_tree(
 }
 
 // ---------------------------------------------------------------------------
+// Git & checkpoints (Phase 8)
+// ---------------------------------------------------------------------------
+
+fn workspace_path(backend: &Backend, workspace_id: Uuid) -> Result<PathBuf, String> {
+    backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .get(workspace_id)
+        .map(|entry| entry.path.clone())
+        .ok_or_else(|| "workspace not registered".to_string())
+}
+
+#[tauri::command]
+pub fn git_status(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+) -> Result<git::RepoStatus, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let path = workspace_path(&backend, workspace_id)?;
+    git::GitRepo::status(&git::Git2Repo::new(), &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn git_diff(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    path: String,
+    staged: bool,
+) -> Result<String, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let workspace = workspace_path(&backend, workspace_id)?;
+    git::GitRepo::diff(&git::Git2Repo::new(), &workspace, &path, staged).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct UndoView {
+    pub restored: Vec<String>,
+    pub unrestored: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+/// Undo the last turn: restore the newest checkpoint and append
+/// an "Undid turn N" note to the transcript (ADR 0010).
+#[tauri::command]
+pub fn undo_last_turn(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    session_id: String,
+) -> Result<UndoView, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+    let workspace = workspace_path(&backend, workspace_id)?;
+    let root = backend.global_dir.join("checkpoints");
+    let report = git::restore_latest(&workspace, &root, &session_id.to_string())
+        .map_err(|e| e.to_string())?;
+    if !report.refused()
+        && let Ok(mut session) = backend.sessions.load(workspace_id, session_id)
+    {
+        session.messages.push(harness_core::Message::new(
+            harness_core::MessageRole::System,
+            vec![harness_core::Block::text(format!(
+                "[Undid last turn] restored {} file(s)",
+                report.restored.len()
+            ))],
+        ));
+        session.updated_at = chrono::Utc::now();
+        let _ = backend.sessions.save(&session);
+    }
+    Ok(UndoView {
+        restored: report.restored,
+        unrestored: report.unrestored,
+        conflicts: report.conflicts,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Providers & settings
 // ---------------------------------------------------------------------------
 

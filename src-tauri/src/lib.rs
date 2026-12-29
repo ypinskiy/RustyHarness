@@ -95,6 +95,9 @@ pub fn run() {
             commands::list_files,
             commands::read_project_file,
             commands::list_tree,
+            commands::git_status,
+            commands::git_diff,
+            commands::undo_last_turn,
             commands::context_window,
         ])
         .run(tauri::generate_context!())

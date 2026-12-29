@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import AskUserPanel, { type AskUserPrompt } from "./components/AskUserPanel";
 import ApprovalCard from "./components/ApprovalCard";
 import ChatPane from "./components/ChatPane";
+import DiffView from "./components/DiffView";
 import FileTree from "./components/FileTree";
+import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
@@ -14,12 +16,16 @@ import { estimateTokens } from "./lib/attachments";
 import {
   createSession,
   deleteSession,
+  gitDiff,
+  gitStatus,
   listFiles,
   listModels,
   listProviders,
   listSessions,
   listTools,
   listWorkspaces,
+  undoLastTurn,
+  type RepoStatus,
   loadSession,
   pickFolder,
   selectWorkspace,
@@ -57,7 +63,19 @@ export default function App(): React.JSX.Element {
   const [projectContent, setProjectContent] = useState<string | null>(null);
   const [todoContent, setTodoContent] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<string | null>(null);
+  const [gitState, setGitState] = useState<RepoStatus | null>(null);
+  const [diffPath, setDiffPath] = useState<string | null>(null);
+  const [diffText, setDiffText] = useState("");
+  const [diffStaged, setDiffStaged] = useState(false);
   const [contextWindow, setContextWindow] = useState<number | null>(null);
+
+  const refreshGitStatus = useCallback(async (wsId: string) => {
+    try {
+      setGitState(await gitStatus(wsId));
+    } catch {
+      setGitState(null);
+    }
+  }, []);
 
   const refreshProjectFiles = useCallback(async (wsId: string) => {
     try {
@@ -76,7 +94,10 @@ export default function App(): React.JSX.Element {
     );
     let unlisten: (() => void) | undefined;
     void listen("loaded-change", () => {
-      if (workspaceId) void refreshProjectFiles(workspaceId);
+      if (workspaceId) {
+        void refreshProjectFiles(workspaceId);
+        void refreshGitStatus(workspaceId);
+      }
     }).then((fn) => {
       unlisten = fn;
     });
@@ -183,6 +204,7 @@ export default function App(): React.JSX.Element {
       await invoke("cancel_run");
       setWorkspaceId(id);
       await selectWorkspace(id);
+      void refreshGitStatus(id);
       const loaded = await refreshSessions(id);
       if (loaded[0]) {
         await openSession(id, loaded[0].id);
@@ -200,6 +222,48 @@ export default function App(): React.JSX.Element {
     await refreshSessions(workspaceId);
     await openSession(workspaceId, created.id);
   }, [openSession, refreshSessions, workspaceId]);
+
+  const handleUndo = useCallback(async () => {
+    if (!workspaceId || !sessionId) return;
+    const report = await undoLastTurn(workspaceId, sessionId);
+    if (report.conflicts.length > 0) {
+      setStatus(`Undo refused: conflicts in ${report.conflicts.join(", ")}`);
+    } else {
+      setStatus(`Undid last turn (${report.restored.length} file(s) restored)`);
+      await openSession(workspaceId, sessionId);
+    }
+    void refreshGitStatus(workspaceId);
+  }, [openSession, refreshGitStatus, sessionId, workspaceId]);
+
+  const handleSelectDiffFile = useCallback(
+    async (path: string, staged: boolean) => {
+      if (!workspaceId) return;
+      setDiffPath(path);
+      setDiffStaged(staged);
+      try {
+        setDiffText(await gitDiff(workspaceId, path, staged));
+      } catch {
+        setDiffText("(no diff)");
+      }
+    },
+    [workspaceId],
+  );
+
+  const editedPaths = new Set(
+    stream.messages.flatMap((message) =>
+      message.blocks.flatMap((block) =>
+        block.type === "tool_call" &&
+        (block.tool === "write" || block.tool === "edit") &&
+        block.status === "succeeded" &&
+        typeof (block.args as Record<string, unknown>)?.path === "string"
+          ? [(block.args as Record<string, unknown>).path as string]
+          : [],
+      ),
+    ),
+  );
+  const modifiedPaths = new Set(
+    (gitState?.staged ?? []).concat(gitState?.unstaged ?? [], gitState?.untracked ?? []).map((entry) => entry.path),
+  );
 
   const usedTokens = stream.messages.reduce(
     (sum, message) =>
@@ -228,6 +292,7 @@ export default function App(): React.JSX.Element {
         onModelChange={setModel}
         thinking={thinking}
         onThinkingChange={setThinking}
+        onUndo={() => void handleUndo()}
         context={
           contextWindow
             ? {
@@ -272,10 +337,28 @@ export default function App(): React.JSX.Element {
           {workspaceId && (
             <FileTree
               load={async (path) => invoke("list_tree", { workspaceId, path })}
+              edited={editedPaths}
+              modified={modifiedPaths}
             />
           )}
+          <GitSection
+            status={gitState}
+            selectedPath={diffPath}
+            onSelectFile={(path) => void handleSelectDiffFile(path, false)}
+            onRefresh={() => {
+              if (workspaceId) void refreshGitStatus(workspaceId);
+            }}
+          />
         </Sidebar>
         <main className="flex flex-1 flex-col overflow-hidden">
+          {diffPath && (
+            <DiffView
+              path={diffPath}
+              diff={diffText}
+              staged={diffStaged}
+              onToggleStaged={(staged) => void handleSelectDiffFile(diffPath, staged)}
+            />
+          )}
           <ProjectSummary content={projectContent} />
           <TodoPanel content={todoContent} />
           <div className="flex-1 overflow-hidden">

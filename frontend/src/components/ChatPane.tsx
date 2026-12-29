@@ -200,6 +200,10 @@ export default function ChatPane({
           <div key={message.id} className="space-y-2">
             <section
               data-role={message.role}
+              {...(message.role === "system" && {
+                "aria-label": "Diagnostics",
+                className: "rounded border border-red-300 bg-red-50 px-3 py-2 dark:bg-red-950",
+              })}
               className={
                 message.role === "user"
                   ? "ml-auto max-w-[80%] rounded-lg bg-neutral-200 px-3 py-2 dark:bg-neutral-800"

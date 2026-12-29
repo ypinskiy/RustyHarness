@@ -5,6 +5,13 @@
 //! Phase 1 establishes the trait seam and error type only; the
 //! `git2` implementation lands in Phase 8.
 
+pub mod checkpoint;
+pub mod diagnostics;
 pub mod repo;
 
-pub use repo::{GitError, GitRepo, RepoStatus};
+pub use checkpoint::{
+    Checkpoint, CheckpointKind, FileFingerprint, MAX_CHECKPOINTS, UndoReport, capture, latest,
+    restore_latest,
+};
+pub use diagnostics::{CheckCommand, DEFAULT_TIMEOUT_SECONDS, DiagnosticsResult, detect, run};
+pub use repo::{Git2Repo, GitError, GitRepo, PathStatus, RepoStatus, Result};
