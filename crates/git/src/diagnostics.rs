@@ -264,6 +264,7 @@ mod tests {
                 .contains("exited with code 3")
         );
 
+        #[cfg(windows)]
         let slow = CheckCommand {
             program: "cmd".into(),
             args: vec!["/C".into(), "ping -n 10 127.0.0.1 >nul".into()],
