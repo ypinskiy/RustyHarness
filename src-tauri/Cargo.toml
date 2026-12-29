@@ -21,6 +21,7 @@ provider = { path = "../crates/provider" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+futures-util = { workspace = true }
 skills = { path = "../crates/skills" }
 store = { workspace = true }
 tools = { path = "../crates/tools" }

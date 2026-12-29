@@ -9,6 +9,7 @@ import FileTree from "./components/FileTree";
 import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
 import SettingsView from "./components/SettingsView";
+import { compactNow } from "./lib/api";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
 import Sidebar from "./components/Sidebar";
@@ -267,6 +268,24 @@ export default function App(): React.JSX.Element {
     (gitState?.staged ?? []).concat(gitState?.unstaged ?? [], gitState?.untracked ?? []).map((entry) => entry.path),
   );
 
+  const handleCompact = useCallback(async () => {
+    if (!workspaceId || !sessionId) return;
+    try {
+      const result = await compactNow(workspaceId, sessionId);
+      setStatus(result.message);
+      if (result.compacted) {
+        await openSession(workspaceId, sessionId);
+      }
+    } catch (err) {
+      setStatus(`Compaction failed: ${String(err)}`);
+    }
+  }, [openSession, sessionId, workspaceId]);
+
+  const lastCompactionBlock = [...stream.messages]
+    .reverse()
+    .flatMap((message) => message.blocks)
+    .find((block) => block.type === "compaction");
+
   const usedTokens = stream.messages.reduce(
     (sum, message) =>
       sum +
@@ -296,6 +315,9 @@ export default function App(): React.JSX.Element {
         onThinkingChange={setThinking}
         onUndo={() => void handleUndo()}
         onOpenSettings={() => setShowSettings(true)}
+        onCompact={() => void handleCompact()}
+        compactDisabled={stream.running || !sessionId}
+        lastCompaction={lastCompactionBlock && lastCompactionBlock.type === 'compaction' ? `Compacted ${lastCompactionBlock.compacted_turn_count} turns · ${lastCompactionBlock.tokens_before} → ${lastCompactionBlock.tokens_after} tokens (est.)` : null}
         context={
           contextWindow
             ? {

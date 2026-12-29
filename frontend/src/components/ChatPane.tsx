@@ -148,6 +148,9 @@ function renderBlock(
             Compaction — {block.compacted_turn_count} turns archived, {block.kept_turn_count} kept
             {block.duration_ms != null && ` · ${formatElapsed(block.duration_ms)}`}
           </summary>
+          <p className="mt-1 text-xs text-neutral-500">
+            {block.tokens_before} → {block.tokens_after} tokens (est.) · model {block.model}
+          </p>
           <p className="mt-2 whitespace-pre-wrap text-sm">{block.text}</p>
           <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} />
         </details>

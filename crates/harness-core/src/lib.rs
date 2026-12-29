@@ -10,6 +10,7 @@
 
 pub mod approval;
 pub mod cancellation;
+pub mod compaction;
 pub mod error;
 pub mod hooks;
 pub mod logging;
@@ -23,6 +24,7 @@ pub use approval::{
     SessionApprover,
 };
 pub use cancellation::CancellationToken;
+pub use compaction::{PROMPT_VERSION, PreserveToggles};
 pub use error::{HarnessError, Result};
 pub use hooks::{Hooks, VerificationStatus};
 pub use logging::init_logging;

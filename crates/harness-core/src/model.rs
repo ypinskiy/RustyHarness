@@ -180,7 +180,20 @@ impl Message {
         }
     }
 
+    /// Assistant message with a single text block (tests/fixtures).
     #[must_use]
+    pub fn assistant_text(text: impl Into<String>) -> Self {
+        Self::new(
+            MessageRole::Assistant,
+            vec![Block::Text {
+                text: text.into(),
+                started_at: None,
+                finished_at: None,
+                duration_ms: None,
+            }],
+        )
+    }
+
     pub fn user_text(text: impl Into<String>) -> Self {
         Self::new(MessageRole::User, vec![Block::text(text)])
     }

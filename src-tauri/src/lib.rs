@@ -105,6 +105,8 @@ pub fn run() {
             commands::delete_mcp_server,
             commands::set_mcp_enabled,
             commands::open_tools_folder,
+            commands::compact_now,
+            commands::compaction_status,
             commands::list_tree,
             commands::git_status,
             commands::git_diff,

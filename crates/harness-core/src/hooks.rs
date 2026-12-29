@@ -126,13 +126,14 @@ pub enum CompactionAction {
     Compacted,
 }
 
+#[async_trait::async_trait]
 pub trait CompactionHook: Send + Sync {
     /// Decide whether `messages` needs compaction before the next
     /// request, rewriting `messages` in place when it compacts.
     /// Phase 9.5 implements the real engine; until then
     /// [`NoOpCompaction`] returns `NotNeeded` — the check point
     /// already lives in the loop, not bolted on later.
-    fn before_request(
+    async fn before_request(
         &self,
         messages: &mut Vec<Message>,
         estimated_tokens: usize,
@@ -141,8 +142,9 @@ pub trait CompactionHook: Send + Sync {
 
 pub struct NoOpCompaction;
 
+#[async_trait::async_trait]
 impl CompactionHook for NoOpCompaction {
-    fn before_request(
+    async fn before_request(
         &self,
         _messages: &mut Vec<Message>,
         _estimated_tokens: usize,
@@ -283,6 +285,12 @@ pub fn to_provider_message(message: &Message) -> Option<ChatMessage> {
                     .iter()
                     .filter_map(|b| match b {
                         Block::Text { text, .. } => Some(text.clone()),
+                        // Compaction summaries must reach the model
+                        // (ADR 0006); without this the summary is
+                        // transcript-only and context is lost.
+                        Block::Compaction { text, .. } => {
+                            Some(format!("[Compaction summary]\n{text}"))
+                        }
                         _ => None,
                     })
                     .collect::<Vec<_>>()

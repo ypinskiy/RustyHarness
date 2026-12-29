@@ -5,6 +5,8 @@
 
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
+use futures_util::StreamExt;
+
 use async_trait::async_trait;
 use harness_core::{
     ApprovalDecision, ApprovalRequest, Approver, CancellationToken, Hooks, LoopConfig, Message,
@@ -116,6 +118,239 @@ impl AskUserHandler for FrontendAskUser {
             options: question.options.clone(),
         });
         rx.await.ok().flatten()
+    }
+}
+
+/// Result of a compaction attempt (Phase 9.5).
+#[allow(dead_code)]
+pub enum CompactionOutcome {
+    Compacted {
+        new_history: Vec<Message>,
+        archive: Vec<Message>,
+        summary: String,
+        model: String,
+        tokens_before: usize,
+        tokens_after: usize,
+        duration_ms: u64,
+    },
+    NotNeeded {
+        reason: &'static str,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// Run the summarization request and build the compacted
+/// history. Pure of side effects except the provider call:
+/// the caller applies `new_history`/`archive` and persists.
+#[allow(clippy::too_many_lines)]
+pub async fn attempt_compaction(
+    backend: &Arc<Backend>,
+    history: &[Message],
+    provider_id: &str,
+    model: &str,
+    force: bool,
+) -> CompactionOutcome {
+    let config = backend.config.lock().unwrap().clone();
+    let settings = &config.compaction;
+    if !settings.enabled && !force {
+        return CompactionOutcome::NotNeeded { reason: "disabled" };
+    }
+    let keep = usize::from(settings.keep_last_turns).max(1);
+    if !force && harness_core::compaction::turns_since_compaction(history) < keep {
+        return CompactionOutcome::NotNeeded {
+            reason: "too few new turns",
+        };
+    }
+    let Some(plan) = harness_core::compaction::plan_compaction(history, keep) else {
+        return CompactionOutcome::NotNeeded {
+            reason: "nothing to compact",
+        };
+    };
+    if !force {
+        let probed = backend
+            .context_windows
+            .lock()
+            .unwrap()
+            .get(&format!("{provider_id}:{model}"))
+            .copied()
+            .map(|w| u32::try_from(w).unwrap_or(u32::MAX));
+        let window =
+            harness_core::compaction::resolve_window(probed, config.general.context_size_cap);
+        let threshold = window * usize::from(settings.trigger_percent) / 100;
+        if harness_core::estimate_tokens(history) < threshold {
+            return CompactionOutcome::NotNeeded {
+                reason: "below threshold",
+            };
+        }
+    }
+    let (compact_provider_id, compact_model) = if settings.use_active_model {
+        (provider_id.to_string(), model.to_string())
+    } else {
+        match (&settings.compaction_provider_id, &settings.compaction_model) {
+            (Some(p), Some(m)) => (p.clone(), m.clone()),
+            _ => (provider_id.to_string(), model.to_string()),
+        }
+    };
+    let Some(client) = build_provider(backend, &compact_provider_id) else {
+        return CompactionOutcome::Failed {
+            error: format!("compaction provider {compact_provider_id} not found"),
+        };
+    };
+    let started = std::time::Instant::now();
+    let tokens_before = harness_core::estimate_tokens(history);
+    let turn_count = plan
+        .archive
+        .iter()
+        .filter(|m| m.role == harness_core::MessageRole::User)
+        .count();
+    let toggles = harness_core::compaction::PreserveToggles {
+        open_tasks: settings.preserve_open_tasks,
+        files_changed: settings.preserve_files_changed,
+        decisions: settings.preserve_decisions,
+        errors: settings.preserve_errors,
+        pending_tool_results: settings.preserve_pending_tool_results,
+    };
+    let prompt = harness_core::compaction::build_prompt(
+        toggles,
+        turn_count,
+        &harness_core::compaction::serialize_transcript(&plan.archive),
+    );
+    let mut request = provider::ChatRequest::new(
+        compact_model.clone(),
+        vec![provider::ChatMessage::user(prompt)],
+    );
+    request.tools = Vec::new();
+    request.thinking = provider::ThinkingLevel::Off;
+    let stream = match provider::ChatProvider::chat_stream(&client, request).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            return CompactionOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+    let mut text = String::new();
+    let mut failure: Option<String> = None;
+    let mut stream = stream;
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            provider::ChatChunk::Text(fragment) => text.push_str(&fragment),
+            provider::ChatChunk::Finish { .. } => break,
+            provider::ChatChunk::Error(err) => {
+                failure = Some(err.to_string());
+                break;
+            }
+            _ => {}
+        }
+    }
+    if let Some(error) = failure {
+        return CompactionOutcome::Failed { error };
+    }
+    if let Err(err) = harness_core::compaction::validate_summary(&text, settings.max_summary_tokens)
+    {
+        return CompactionOutcome::Failed { error: err };
+    }
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let now = chrono::Utc::now();
+    let kept_turn_count = plan
+        .keep
+        .iter()
+        .filter(|m| m.role == harness_core::MessageRole::User)
+        .count();
+    let mut new_history: Vec<Message> = Vec::new();
+    if let Some(previous) = plan.previous_block {
+        new_history.push(previous);
+    }
+    new_history.push(Message::new(
+        harness_core::MessageRole::Assistant,
+        vec![harness_core::Block::Compaction {
+            text: text.clone(),
+            compacted_turn_count: turn_count,
+            kept_turn_count,
+            model: compact_model.clone(),
+            tokens_before,
+            tokens_after: 0,
+            started_at: Some(
+                now - chrono::Duration::milliseconds(i64::try_from(duration_ms).unwrap_or(0)),
+            ),
+            finished_at: Some(now),
+            duration_ms: Some(duration_ms),
+        }],
+    ));
+    let keep_len = plan.keep.len();
+    new_history.extend(plan.keep);
+    let tokens_after = harness_core::estimate_tokens(&new_history);
+    let block_index = new_history.len() - keep_len - 1;
+    if let Some(harness_core::Block::Compaction {
+        tokens_after: slot, ..
+    }) = new_history[block_index].blocks.get_mut(0)
+    {
+        *slot = tokens_after;
+    }
+    CompactionOutcome::Compacted {
+        new_history,
+        archive: plan.archive,
+        summary: text,
+        model: compact_model,
+        tokens_before,
+        tokens_after,
+        duration_ms,
+    }
+}
+
+/// Compaction hook wired into the loop (Phase 9.5). Guards:
+/// one compaction at a time; never mid-stream (the hook only
+/// runs between requests); failures record an event and let
+/// the uncompacted request proceed (ADR 0006).
+pub struct CompactionHookImpl {
+    backend: Arc<Backend>,
+    provider_id: String,
+    model: String,
+    archive_sink: Arc<std::sync::Mutex<Vec<Message>>>,
+    in_flight: std::sync::Mutex<bool>,
+}
+
+#[async_trait::async_trait]
+impl harness_core::hooks::CompactionHook for CompactionHookImpl {
+    async fn before_request(
+        &self,
+        messages: &mut Vec<Message>,
+        _estimated_tokens: usize,
+    ) -> harness_core::hooks::CompactionAction {
+        if *self.in_flight.lock().unwrap() {
+            return harness_core::hooks::CompactionAction::NotNeeded;
+        }
+        *self.in_flight.lock().unwrap() = true;
+        let outcome = attempt_compaction(
+            &self.backend,
+            messages,
+            &self.provider_id,
+            &self.model,
+            false,
+        )
+        .await;
+        *self.in_flight.lock().unwrap() = false;
+        match outcome {
+            CompactionOutcome::Compacted {
+                new_history,
+                archive,
+                ..
+            } => {
+                self.archive_sink.lock().unwrap().extend(archive);
+                *messages = new_history;
+                *self.backend.last_compaction_error.lock().unwrap() = None;
+                harness_core::hooks::CompactionAction::Compacted
+            }
+            CompactionOutcome::Failed { error } => {
+                tracing::warn!("compaction failed: {error}");
+                *self.backend.last_compaction_error.lock().unwrap() = Some(error);
+                *self.backend.compaction_failure_count.lock().unwrap() += 1;
+                harness_core::hooks::CompactionAction::NotNeeded
+            }
+            CompactionOutcome::NotNeeded { .. } => harness_core::hooks::CompactionAction::NotNeeded,
+        }
     }
 }
 
@@ -269,6 +504,8 @@ pub async fn run_turn_task(
     let sources = harness_core::load_prompt_sources(&backend.global_dir, &workspace_root);
     let registry = backend.tools.lock().unwrap().build_registry();
 
+    let archive_sink: Arc<std::sync::Mutex<Vec<Message>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut pending_text: VecDeque<String> = VecDeque::new();
     pending_text.push_back(text);
     while let Some(user_text) = pending_text.pop_front() {
@@ -288,6 +525,13 @@ pub async fn run_turn_task(
         });
         hooks.diagnostics = Box::new(DiagnosticsRunner {
             backend: backend.clone(),
+        });
+        hooks.compaction = Box::new(CompactionHookImpl {
+            backend: backend.clone(),
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            archive_sink: archive_sink.clone(),
+            in_flight: std::sync::Mutex::new(false),
         });
         let mut input = TurnInput::new(user_text, model.clone());
         input.attachments = attachments.clone();
@@ -309,6 +553,9 @@ pub async fn run_turn_task(
         )
         .await;
         // Persist what streamed so far, whatever the outcome.
+        session
+            .archived_messages
+            .extend(archive_sink.lock().unwrap().drain(..));
         session.messages = history.clone();
         if let Ok(outcome) = outcome {
             session.record_turn(&outcome.stats);

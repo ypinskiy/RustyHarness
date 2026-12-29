@@ -14,6 +14,9 @@ interface HeaderProps {
   context: { used: number; total: number; estimated: boolean; breakdown: ContextBreakdown } | null;
   onUndo?: () => void;
   onOpenSettings?: () => void;
+  onCompact?: () => void;
+  compactDisabled?: boolean;
+  lastCompaction?: string | null;
 }
 
 /** Header with provider/model/thinking pickers and the
@@ -30,6 +33,9 @@ export default function Header({
   context,
   onUndo,
   onOpenSettings,
+  onCompact,
+  compactDisabled,
+  lastCompaction,
 }: HeaderProps) {
   return (
     <header className="flex items-center gap-3 border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
@@ -88,6 +94,21 @@ export default function Header({
           >
             Undo last turn
           </button>
+        )}
+        {onCompact && (
+          <button
+            type="button"
+            onClick={onCompact}
+            disabled={compactDisabled}
+            className="rounded border border-neutral-300 px-2 py-1 text-sm disabled:opacity-50 dark:border-neutral-700"
+          >
+            Compact now
+          </button>
+        )}
+        {lastCompaction && (
+          <span className="text-xs text-neutral-500" title="Last compaction">
+            {lastCompaction}
+          </span>
         )}
         {onOpenSettings && (
           <button

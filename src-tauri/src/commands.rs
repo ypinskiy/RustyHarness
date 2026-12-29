@@ -557,6 +557,93 @@ pub fn list_tree(
 }
 
 // ---------------------------------------------------------------------------
+// Compaction (Phase 9.5)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct CompactNowView {
+    pub compacted: bool,
+    pub message: String,
+    pub tokens_before: Option<usize>,
+    pub tokens_after: Option<usize>,
+}
+
+/// Manual compaction (PLAN §9.9): reports "nothing to compact"
+/// instead of erroring; refused while a run is active.
+#[tauri::command]
+pub async fn compact_now(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    session_id: String,
+) -> Result<CompactNowView, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+    if backend.active.lock().unwrap().token.is_some() {
+        return Err("cannot compact while a run is active".to_string());
+    }
+    let mut session = backend
+        .sessions
+        .load(workspace_id, session_id)
+        .map_err(|e| e.to_string())?;
+    let provider_id = session
+        .provider_id
+        .clone()
+        .ok_or("no provider selected for this session")?;
+    let model = session.model.clone().ok_or("no model selected")?;
+    match crate::run::attempt_compaction(&backend, &session.messages, &provider_id, &model, true)
+        .await
+    {
+        crate::run::CompactionOutcome::Compacted {
+            new_history,
+            archive,
+            model,
+            tokens_before,
+            tokens_after,
+            duration_ms,
+            ..
+        } => {
+            session.archived_messages.extend(archive);
+            session.messages = new_history;
+            session.updated_at = chrono::Utc::now();
+            backend.sessions.save(&session).map_err(|e| e.to_string())?;
+            Ok(CompactNowView {
+                compacted: true,
+                message: format!(
+                    "Compacted by {model} — {tokens_before} → {tokens_after} tokens (est.) in {duration_ms} ms"
+                ),
+                tokens_before: Some(tokens_before),
+                tokens_after: Some(tokens_after),
+            })
+        }
+        crate::run::CompactionOutcome::NotNeeded { reason } => Ok(CompactNowView {
+            compacted: false,
+            message: format!("Nothing to compact ({reason})"),
+            tokens_before: None,
+            tokens_after: None,
+        }),
+        crate::run::CompactionOutcome::Failed { error } => {
+            *backend.last_compaction_error.lock().unwrap() = Some(error.clone());
+            *backend.compaction_failure_count.lock().unwrap() += 1;
+            Err(format!("compaction failed: {error}"))
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompactionStatusView {
+    pub last_error: Option<String>,
+    pub failure_count: usize,
+}
+
+#[tauri::command]
+pub fn compaction_status(backend: State<'_, Arc<Backend>>) -> CompactionStatusView {
+    CompactionStatusView {
+        last_error: backend.last_compaction_error.lock().unwrap().clone(),
+        failure_count: *backend.compaction_failure_count.lock().unwrap(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Git & checkpoints (Phase 8)
 // ---------------------------------------------------------------------------
 

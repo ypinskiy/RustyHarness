@@ -111,6 +111,9 @@ pub struct Backend {
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// Launch-time MCP connection health by server id.
     pub mcp_health: Mutex<std::collections::HashMap<String, bool>>,
+    /// Last compaction failure, for the UI indicator.
+    pub last_compaction_error: Mutex<Option<String>>,
+    pub compaction_failure_count: Mutex<usize>,
     pub global_dir: PathBuf,
 }
 
@@ -141,6 +144,8 @@ impl Backend {
             context_windows: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
             mcp_health: Mutex::new(std::collections::HashMap::new()),
+            last_compaction_error: Mutex::new(None),
+            compaction_failure_count: Mutex::new(0),
         })
     }
 
@@ -164,6 +169,8 @@ impl Backend {
             context_windows: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
             mcp_health: Mutex::new(std::collections::HashMap::new()),
+            last_compaction_error: Mutex::new(None),
+            compaction_failure_count: Mutex::new(0),
         }
     }
 

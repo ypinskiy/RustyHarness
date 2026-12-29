@@ -579,33 +579,47 @@ reference; this file is the execution order.
 
 ## Phase 9.5 — Compaction engine
 
-- [ ] Summarization request: non-tool-calling `ChatProvider` call with
+> Implementation complete 2026-12-28: compaction engine
+> in harness-core (v1 prompt ported from
+> docs/compaction-prompt-v1.md, toggle-driven sections,
+> validation, planner guards, window resolution) wired
+> through the async CompactionHook; src-tauri
+> attempt_compaction (threshold + keep-last guards,
+> dedicated model, failure recording, archive
+> accumulator persisted with the session) and a manual
+> compact_now command (PLAN §9.9). Compaction blocks
+> now reach the model via to_provider_message. UI:
+> card with token delta, header indicator + Compact
+> button. QA bullet (long local session) remains manual.
+
+
+- [x] Summarization request: non-tool-calling `ChatProvider` call with
       the versioned compaction prompt from ADR 0006 (preservation
       sections driven by the §3.14 toggles); thinking off by default;
       uses active model or the dedicated compaction model. Validate the
       summary (non-empty, within max-summary cap) before touching history.
-- [ ] Context estimate: provider `usage` from the previous response
+- [x] Context estimate: provider `usage` from the previous response
       when available, else `chars / 4` over the serialized in-context
       history; context window from `ModelInfo.context_window`, else
       user-set override, else conservative default. Label estimates in
       the UI.
-- [ ] Threshold check (wired into the Phase 3 hook): before each
+- [x] Threshold check (wired into the Phase 3 hook): before each
       request, if estimate ≥ `trigger_percent` of the window, compact
       first. Loop guards: never re-compact the summary block; require
       at least `keep_last_turns` new turns since the last compaction;
       only one compaction at a time; never run mid-stream.
-- [ ] Apply compaction transactionally: move all but the last N turns
+- [x] Apply compaction transactionally: move all but the last N turns
       to `archived_messages`, insert a `compaction` block (summary,
       counts, model, tokens before/after, timing), persist atomically.
       On failure: keep history untouched, record a failed-compaction
       event, warn in the UI, and proceed with the uncompacted request.
-- [ ] Manual "Compact now": Tauri command + composer/session-header
+- [x] Manual "Compact now": Tauri command + composer/session-header
       button; disabled while a run is active or nothing is compactable;
       reports "nothing to compact" instead of erroring (PLAN §9.9).
-- [ ] UI: compaction block as a collapsible card with elapsed time
+- [x] UI: compaction block as a collapsible card with elapsed time
       underneath (PLAN §3.15); session-header indicator showing last
       compaction and current estimated context usage.
-- [ ] Tests with mock provider: threshold triggers / does not trigger,
+- [x] Tests with mock provider: threshold triggers / does not trigger,
       recent turns preserved verbatim, archive retains full history,
       failure fallback, loop prevention, dedicated-model routing,
       settings toggles change the prompt.

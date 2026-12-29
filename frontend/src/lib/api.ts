@@ -308,6 +308,21 @@ export async function listProviders(): Promise<ProviderView[]> {
   return invoke("list_providers");
 }
 
+export interface CompactNowView {
+  compacted: boolean;
+  message: string;
+  tokens_before: number | null;
+  tokens_after: number | null;
+}
+
+export async function compactNow(workspaceId: string, sessionId: string): Promise<CompactNowView> {
+  return invoke("compact_now", { workspaceId, sessionId });
+}
+
+export async function compactionStatus(): Promise<{ last_error: string | null; failure_count: number }> {
+  return invoke("compaction_status");
+}
+
 export async function listModels(providerId: string): Promise<ModelInfo[]> {
   return invoke("list_models", { providerId });
 }

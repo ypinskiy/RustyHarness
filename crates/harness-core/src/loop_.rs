@@ -339,7 +339,8 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         iterations += 1;
 
         let estimated = estimate_tokens(history);
-        if hooks.compaction.before_request(history, estimated) == CompactionAction::Compacted {
+        if hooks.compaction.before_request(history, estimated).await == CompactionAction::Compacted
+        {
             tracing::info!("compaction applied; rebuilding request");
         }
 
@@ -730,7 +731,8 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         status: turn_status,
         verification,
         stats,
-        messages_added: history.len() - history_before,
+        // Compaction may shrink history, so saturate.
+        messages_added: history.len().saturating_sub(history_before),
     })
 }
 

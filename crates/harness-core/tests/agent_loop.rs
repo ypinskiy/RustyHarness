@@ -341,14 +341,60 @@ impl CheckpointHook for RecordingCheckpoint {
 
 struct CountingCompaction(Arc<AtomicUsize>);
 
+#[async_trait]
 impl CompactionHook for CountingCompaction {
-    fn before_request(
+    async fn before_request(
         &self,
         _messages: &mut Vec<Message>,
         _estimated_tokens: usize,
     ) -> CompactionAction {
         self.0.fetch_add(1, Ordering::SeqCst);
         CompactionAction::NotNeeded
+    }
+}
+
+/// Compacts once via the real planner: archives all but the
+/// last two user turns, then reports `NotNeeded` (loop prevention).
+struct OnceCompaction;
+
+#[async_trait]
+impl CompactionHook for OnceCompaction {
+    async fn before_request(
+        &self,
+        messages: &mut Vec<Message>,
+        _estimated_tokens: usize,
+    ) -> CompactionAction {
+        if messages.iter().any(|m| {
+            m.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Compaction { .. }))
+        }) {
+            return CompactionAction::NotNeeded;
+        }
+        let Some(plan) = harness_core::compaction::plan_compaction(messages, 2) else {
+            return CompactionAction::NotNeeded;
+        };
+        let mut new_history = Vec::new();
+        if let Some(previous) = plan.previous_block {
+            new_history.push(previous);
+        }
+        new_history.push(Message::new(
+            MessageRole::Assistant,
+            vec![Block::Compaction {
+                text: "## Current state\nTest summary.".to_string(),
+                compacted_turn_count: plan.archive.len(),
+                kept_turn_count: plan.keep.len(),
+                model: "test-model".to_string(),
+                tokens_before: 100,
+                tokens_after: 40,
+                started_at: None,
+                finished_at: None,
+                duration_ms: Some(10),
+            }],
+        ));
+        new_history.extend(plan.keep);
+        *messages = new_history;
+        CompactionAction::Compacted
     }
 }
 
@@ -427,6 +473,64 @@ async fn read_then_answer_records_results_and_timing() {
         })
         .expect("assistant text block");
     assert!(text.is_some());
+}
+
+#[tokio::test]
+async fn compaction_rewrites_history_once_and_keeps_last_turn_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hooks = Hooks::new();
+    hooks.compaction = Box::new(OnceCompaction);
+    let provider = ScriptedProvider::new(vec![text_response(&["done"])]);
+    let mut history = vec![
+        Message::user_text("first"),
+        Message::assistant_text("reply one"),
+        Message::user_text("second"),
+        Message::assistant_text("reply two"),
+        Message::user_text("third"),
+    ];
+    let outcome = run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &base_registry(),
+        hooks,
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("continue", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.status, TurnStatus::Completed);
+    // Exactly one compaction block, and the newest turn survived verbatim.
+    let blocks: Vec<_> = history.iter().flat_map(|m| m.blocks.iter()).collect();
+    assert_eq!(
+        blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Compaction { .. }))
+            .count(),
+        1
+    );
+    assert!(history.iter().any(|m| matches!(
+        &m.blocks[..],
+        [Block::Text { text, .. }] if text == "third"
+    )));
+    // The request that ran saw the compacted history, not the archive.
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("Test summary"))
+    );
+    assert!(
+        !requests[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("reply one"))
+    );
 }
 
 #[tokio::test]
