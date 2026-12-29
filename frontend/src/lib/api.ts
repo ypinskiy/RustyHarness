@@ -114,6 +114,15 @@ export interface Session {
   tool_versions: Record<string, string>;
 }
 
+export const PROVIDER_PRESETS: { name: string; baseUrl: string }[] = [
+  { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
+  { name: "Ollama", baseUrl: "http://localhost:11434/v1" },
+  { name: "vLLM", baseUrl: "http://localhost:8000/v1" },
+  { name: "LocalAI", baseUrl: "http://localhost:8080/v1" },
+];
+
 export interface ProviderView {
   id: string;
   name: string;
@@ -138,11 +147,98 @@ export interface ToolView {
   enabled: boolean;
 }
 
-export interface SettingsView {
+export interface GeneralSettings {
   default_provider: string | null;
   default_model: string | null;
   default_thinking: string | null;
+  auto_approve_tools: boolean;
+  context_size_cap: number;
+  thinking_card_default: string;
+  steer_default: string;
+  checkpoint_retention: number;
+  output_truncation_cap: number;
+  secret_detection: boolean;
+  theme: string;
+}
+
+export interface DiagnosticsSettings {
+  auto_run: boolean;
+  command: string | null;
+  timeout_seconds: number;
+  include_warnings: boolean;
+}
+
+export interface CompactionSettings {
+  enabled: boolean;
+  trigger_percent: number;
+  keep_last_turns: number;
+  max_summary_tokens: number;
+  use_active_model: boolean;
+  compaction_provider_id: string | null;
+  compaction_model: string | null;
+  preserve_open_tasks: boolean;
+  preserve_files_changed: boolean;
+  preserve_decisions: boolean;
+  preserve_errors: boolean;
+  preserve_pending_tool_results: boolean;
+}
+
+export interface ModelCapabilityOverrides {
+  context_window: number | null;
+  max_output_tokens: number | null;
+  supports_tools: boolean | null;
+  supports_reasoning: boolean | null;
+  supports_vision: boolean | null;
+}
+
+export interface SettingsView {
+  general: GeneralSettings;
+  diagnostics: DiagnosticsSettings;
+  compaction: CompactionSettings;
   providers: ProviderView[];
+  model_overrides: Record<string, ModelCapabilityOverrides>;
+}
+
+export interface ModelCapabilities {
+  context_window: number | null;
+  max_output_tokens: number | null;
+  supports_tools: boolean | null;
+  supports_reasoning: boolean | null;
+  supports_vision: boolean | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  context_window: number | null;
+  capabilities: ModelCapabilities;
+}
+
+export interface ProviderInput {
+  id: string;
+  name: string;
+  base_url: string | null;
+  default_model: string | null;
+  headers: Record<string, string>;
+}
+
+export interface ConnectionTest {
+  ok: boolean;
+  detail: string;
+  model_count: number;
+}
+
+export interface McpServerView {
+  id: string;
+  config: {
+    transport: "stdio" | "http";
+    command: string | null;
+    args: string[];
+    env: Record<string, string>;
+    url: string | null;
+    headers: Record<string, string>;
+    enabled: boolean;
+  };
+  healthy: boolean;
 }
 
 export interface AttachmentInput {
@@ -224,6 +320,10 @@ export async function setToolEnabled(name: string, enabled: boolean): Promise<vo
   return invoke("set_tool_enabled", { name, enabled });
 }
 
+export async function restoreBuiltinTool(id: string): Promise<void> {
+  return invoke("restore_builtin_tool", { id });
+}
+
 export async function pickFolder(): Promise<string | null> {
   return invoke("pick_folder");
 }
@@ -237,6 +337,72 @@ export async function listFiles(
 
 export async function getSettings(): Promise<SettingsView> {
   return invoke("get_settings");
+}
+
+export async function setSettings(general: GeneralSettings): Promise<void> {
+  return invoke("set_settings", { general });
+}
+
+export async function setCompaction(compaction: CompactionSettings): Promise<CompactionSettings> {
+  return invoke("set_compaction", { compaction });
+}
+
+export async function setDiagnostics(diagnostics: DiagnosticsSettings): Promise<void> {
+  return invoke("set_diagnostics", { diagnostics });
+}
+
+export async function saveProvider(input: ProviderInput): Promise<void> {
+  return invoke("save_provider", { input });
+}
+
+export async function deleteProvider(id: string): Promise<void> {
+  return invoke("delete_provider", { id });
+}
+
+export async function duplicateProvider(id: string): Promise<ProviderView> {
+  return invoke("duplicate_provider", { id });
+}
+
+export async function setApiKey(id: string, key: string): Promise<boolean> {
+  return invoke("set_api_key", { id, key });
+}
+
+export async function fetchModels(input: ProviderInput): Promise<ModelInfo[]> {
+  return invoke("fetch_models", { input });
+}
+
+export async function testConnection(input: ProviderInput): Promise<ConnectionTest> {
+  return invoke("test_connection", { input });
+}
+
+export async function listMcpServers(): Promise<McpServerView[]> {
+  return invoke("list_mcp_servers");
+}
+
+export async function saveMcpServer(
+  id: string,
+  config: McpServerView["config"],
+): Promise<void> {
+  return invoke("save_mcp_server", { id, config });
+}
+
+export async function deleteMcpServer(id: string): Promise<void> {
+  return invoke("delete_mcp_server", { id });
+}
+
+export async function setMcpEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke("set_mcp_enabled", { id, enabled });
+}
+
+export async function saveModelOverride(
+  key: string,
+  overrides: ModelCapabilityOverrides,
+): Promise<void> {
+  return invoke("save_model_override", { key, overrides });
+}
+
+export async function openToolsFolder(): Promise<void> {
+  return invoke("open_tools_folder");
 }
 
 export interface PathStatus {

@@ -8,6 +8,7 @@ import DiffView from "./components/DiffView";
 import FileTree from "./components/FileTree";
 import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
+import SettingsView from "./components/SettingsView";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
 import Sidebar from "./components/Sidebar";
@@ -63,6 +64,7 @@ export default function App(): React.JSX.Element {
   const [projectContent, setProjectContent] = useState<string | null>(null);
   const [todoContent, setTodoContent] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [gitState, setGitState] = useState<RepoStatus | null>(null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [diffText, setDiffText] = useState("");
@@ -293,6 +295,7 @@ export default function App(): React.JSX.Element {
         thinking={thinking}
         onThinkingChange={setThinking}
         onUndo={() => void handleUndo()}
+        onOpenSettings={() => setShowSettings(true)}
         context={
           contextWindow
             ? {
@@ -304,6 +307,10 @@ export default function App(): React.JSX.Element {
             : null
         }
       />
+      {showSettings && (
+        <SettingsView onClose={() => setShowSettings(false)} onSaved={() => void listProviders().then(setProviders)} />
+      )}
+      {!showSettings && (
       <div className="flex flex-1 overflow-hidden">
         <Sidebar
           workspaces={workspaces}
@@ -415,6 +422,7 @@ export default function App(): React.JSX.Element {
           </footer>
         </main>
       </div>
+      )}
     </div>
   );
 }

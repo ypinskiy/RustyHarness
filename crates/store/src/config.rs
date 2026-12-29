@@ -36,6 +36,42 @@ pub struct GeneralSettings {
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_thinking: Option<String>,
+    /// Auto-approve tool calls without prompting.
+    #[serde(default)]
+    pub auto_approve_tools: bool,
+    /// Cap on the context window used for estimates (0 = uncapped).
+    #[serde(default)]
+    pub context_size_cap: u32,
+    /// Thinking-card default: `"expanded"` or `"collapsed"`.
+    #[serde(default = "default_thinking_card")]
+    pub thinking_card_default: String,
+    /// Steer default: `"queue"` or `"steer"`.
+    #[serde(default = "default_steer")]
+    pub steer_default: String,
+    /// Checkpoint retention count (ADR 0010); 0 uses the default.
+    #[serde(default)]
+    pub checkpoint_retention: usize,
+    /// Tool-output truncation cap in bytes (0 = uncapped).
+    #[serde(default)]
+    pub output_truncation_cap: usize,
+    /// Run secret detection on outputs (redaction, Phase 8).
+    #[serde(default = "default_true")]
+    pub secret_detection: bool,
+    /// UI theme: `"system"`, `"light"`, or `"dark"`.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_thinking_card() -> String {
+    "expanded".to_string()
+}
+
+fn default_steer() -> String {
+    "queue".to_string()
+}
+
+fn default_theme() -> String {
+    "system".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +82,8 @@ pub struct DiagnosticsSettings {
     pub command: Option<String>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
+    #[serde(default)]
+    pub include_warnings: bool,
 }
 
 fn default_true() -> bool {
@@ -62,7 +100,81 @@ impl Default for DiagnosticsSettings {
             auto_run: true,
             command: None,
             timeout_seconds: 120,
+            include_warnings: false,
         }
+    }
+}
+
+/// Compaction settings (PLAN §3.14 / §5.4). Values are clamped
+/// on load; [`Self::clamped`] returns the effective settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct CompactionSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_trigger_percent")]
+    pub trigger_percent: u8,
+    #[serde(default = "default_keep_last_turns")]
+    pub keep_last_turns: u8,
+    #[serde(default = "default_max_summary_tokens")]
+    pub max_summary_tokens: u32,
+    #[serde(default = "default_true")]
+    pub use_active_model: bool,
+    #[serde(default)]
+    pub compaction_provider_id: Option<String>,
+    #[serde(default)]
+    pub compaction_model: Option<String>,
+    #[serde(default = "default_true")]
+    pub preserve_open_tasks: bool,
+    #[serde(default = "default_true")]
+    pub preserve_files_changed: bool,
+    #[serde(default = "default_true")]
+    pub preserve_decisions: bool,
+    #[serde(default = "default_true")]
+    pub preserve_errors: bool,
+    #[serde(default = "default_true")]
+    pub preserve_pending_tool_results: bool,
+}
+
+fn default_trigger_percent() -> u8 {
+    80
+}
+
+fn default_keep_last_turns() -> u8 {
+    4
+}
+
+fn default_max_summary_tokens() -> u32 {
+    2000
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trigger_percent: 80,
+            keep_last_turns: 4,
+            max_summary_tokens: 2000,
+            use_active_model: true,
+            compaction_provider_id: None,
+            compaction_model: None,
+            preserve_open_tasks: true,
+            preserve_files_changed: true,
+            preserve_decisions: true,
+            preserve_errors: true,
+            preserve_pending_tool_results: true,
+        }
+    }
+}
+
+impl CompactionSettings {
+    /// Return a copy with out-of-range values clamped to the
+    /// documented ranges (trigger 50–95%, keep-last 1–20).
+    #[must_use]
+    pub fn clamped(mut self) -> Self {
+        self.trigger_percent = self.trigger_percent.clamp(50, 95);
+        self.keep_last_turns = self.keep_last_turns.clamp(1, 20);
+        self
     }
 }
 
@@ -74,6 +186,12 @@ pub struct AppConfig {
     pub providers: Vec<ProviderConfig>,
     #[serde(default)]
     pub diagnostics: DiagnosticsSettings,
+    #[serde(default)]
+    pub compaction: CompactionSettings,
+    /// User capability overrides keyed `provider_id:model_id`
+    /// (PLAN §3.26). `Some` fields win over probed values.
+    #[serde(default)]
+    pub model_overrides: BTreeMap<String, provider::ModelCapabilityOverrides>,
     /// `[mcp.servers.*]` passthrough (PLAN §5.6): parsed by the
     /// `mcp` crate, round-tripped here untouched.
     #[serde(default)]
@@ -87,10 +205,14 @@ pub struct AppConfig {
 /// Returns [`StoreError`] when the file is unparsable or unreadable.
 pub fn load_config(path: &Path) -> Result<AppConfig, StoreError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| StoreError::Corrupt {
-            path: path.to_path_buf(),
-            detail: e.to_string(),
-        }),
+        Ok(text) => {
+            let mut config: AppConfig = toml::from_str(&text).map_err(|e| StoreError::Corrupt {
+                path: path.to_path_buf(),
+                detail: e.to_string(),
+            })?;
+            config.compaction = config.compaction.clamped();
+            Ok(config)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
         Err(source) => Err(StoreError::io("reading config.toml", source)),
     }
@@ -270,6 +392,40 @@ mod tests {
         save_config(&path, &config).unwrap();
         assert_eq!(load_config(&path).unwrap(), config);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("api_key"));
+    }
+
+    #[test]
+    fn compaction_clamps_out_of_range_values() {
+        let settings = CompactionSettings {
+            trigger_percent: 120,
+            keep_last_turns: 0,
+            ..CompactionSettings::default()
+        }
+        .clamped();
+        assert_eq!(settings.trigger_percent, 95);
+        assert_eq!(settings.keep_last_turns, 1);
+        let settings = CompactionSettings {
+            trigger_percent: 10,
+            keep_last_turns: 99,
+            ..CompactionSettings::default()
+        }
+        .clamped();
+        assert_eq!(settings.trigger_percent, 50);
+        assert_eq!(settings.keep_last_turns, 20);
+    }
+
+    #[test]
+    fn load_config_clamps_compaction() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[compaction]\ntrigger_percent = 200\nkeep_last_turns = 0\n",
+        )
+        .unwrap();
+        let config = load_config(&path).unwrap();
+        assert_eq!(config.compaction.trigger_percent, 95);
+        assert_eq!(config.compaction.keep_last_turns, 1);
     }
 
     #[test]

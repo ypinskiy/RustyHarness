@@ -690,6 +690,98 @@ pub fn save_provider(backend: State<'_, Arc<Backend>>, input: ProviderInput) -> 
     store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
 }
 
+/// Build a provider client from unsaved form input (Phase 9:
+/// Fetch models / Test connection before saving).
+fn provider_from_input(
+    input: &ProviderInput,
+    api_key: Option<String>,
+) -> Result<provider::OpenAiCompatibleProvider, String> {
+    let base_url = input.base_url.clone().unwrap_or_default();
+    provider::OpenAiCompatibleProvider::new(provider::ProviderConfig {
+        id: input.id.clone(),
+        name: input.name.clone(),
+        base_url: base_url.clone(),
+        api_key,
+        headers: input.headers.clone(),
+        default_model: input.default_model.clone(),
+        thinking_style: provider::ThinkingStyle::from_base_url(&base_url),
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn fetch_models(input: ProviderInput) -> Result<Vec<provider::ModelInfo>, String> {
+    let client = provider_from_input(&input, None)?;
+    provider::ChatProvider::list_models(&client)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConnectionTest {
+    pub ok: bool,
+    pub detail: String,
+    pub model_count: usize,
+}
+
+#[tauri::command]
+pub async fn test_connection(input: ProviderInput) -> ConnectionTest {
+    let attempt = async {
+        let client = provider_from_input(&input, None)?;
+        let models = provider::ChatProvider::list_models(&client)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<usize, String>(models.len())
+    }
+    .await;
+    match attempt {
+        Ok(count) => ConnectionTest {
+            ok: true,
+            detail: format!("Connected — {count} model(s) found"),
+            model_count: count,
+        },
+        Err(err) => ConnectionTest {
+            ok: false,
+            detail: err,
+            model_count: 0,
+        },
+    }
+}
+
+#[tauri::command]
+pub fn duplicate_provider(
+    backend: State<'_, Arc<Backend>>,
+    id: String,
+) -> Result<ProviderView, String> {
+    let mut config = backend.config.lock().unwrap();
+    let Some(source) = config.providers.iter().find(|p| p.id == id).cloned() else {
+        return Err("provider not found".to_string());
+    };
+    let mut existing_id = format!("{}-copy", source.id);
+    let mut suffix = 2;
+    while config.providers.iter().any(|p| p.id == existing_id) {
+        existing_id = format!("{}-copy-{suffix}", source.id);
+        suffix += 1;
+    }
+    let display_name = format!("{} (copy)", source.name);
+    config.providers.push(store::ProviderConfig {
+        id: existing_id.clone(),
+        name: display_name.clone(),
+        base_url: source.base_url.clone(),
+        default_model: source.default_model.clone(),
+        headers: source.headers.clone(),
+        api_key_fallback: None,
+    });
+    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())?;
+    Ok(ProviderView {
+        id: existing_id,
+        name: display_name,
+        base_url: source.base_url,
+        default_model: source.default_model,
+        has_key: false,
+    })
+}
+
 #[tauri::command]
 pub fn delete_provider(backend: State<'_, Arc<Backend>>, id: String) -> Result<(), String> {
     let mut config = backend.config.lock().unwrap();
@@ -755,9 +847,9 @@ pub async fn list_models(
 pub fn get_settings(backend: State<'_, Arc<Backend>>) -> SettingsView {
     let config = backend.config.lock().unwrap();
     SettingsView {
-        default_provider: config.general.default_provider.clone(),
-        default_model: config.general.default_model.clone(),
-        default_thinking: config.general.default_thinking.clone(),
+        general: config.general.clone(),
+        diagnostics: config.diagnostics.clone(),
+        compaction: config.compaction.clone(),
         providers: config
             .providers
             .iter()
@@ -766,28 +858,98 @@ pub fn get_settings(backend: State<'_, Arc<Backend>>) -> SettingsView {
                 name: provider.name.clone(),
                 base_url: provider.base_url.clone(),
                 default_model: provider.default_model.clone(),
-                has_key: provider.api_key_fallback.is_some(),
+                has_key: provider.api_key_fallback.is_some()
+                    || store::load_api_key(
+                        &backend.global.config_file(),
+                        &store::OsKeyStore,
+                        &provider.id,
+                    )
+                    .is_some(),
             })
             .collect(),
+        model_overrides: config.model_overrides.clone(),
     }
+}
+
+#[tauri::command]
+pub fn set_compaction(
+    backend: State<'_, Arc<Backend>>,
+    compaction: store::CompactionSettings,
+) -> Result<store::CompactionSettings, String> {
+    let mut config = backend.config.lock().unwrap();
+    let effective = compaction.clamped();
+    config.compaction = effective.clone();
+    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())?;
+    Ok(effective)
+}
+
+#[tauri::command]
+pub fn set_diagnostics(
+    backend: State<'_, Arc<Backend>>,
+    diagnostics: store::DiagnosticsSettings,
+) -> Result<(), String> {
+    let mut config = backend.config.lock().unwrap();
+    config.diagnostics = diagnostics;
+    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_model_override(
+    backend: State<'_, Arc<Backend>>,
+    key: String,
+    overrides: provider::ModelCapabilityOverrides,
+) -> Result<(), String> {
+    let mut config = backend.config.lock().unwrap();
+    config.model_overrides.insert(key, overrides);
+    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
 #[allow(clippy::struct_field_names)]
 pub struct GeneralInput {
+    #[serde(default)]
     pub default_provider: Option<String>,
+    #[serde(default)]
     pub default_model: Option<String>,
+    #[serde(default)]
     pub default_thinking: Option<String>,
+    #[serde(default)]
+    pub auto_approve_tools: bool,
+    #[serde(default)]
+    pub context_size_cap: u32,
+    #[serde(default)]
+    pub thinking_card_default: String,
+    #[serde(default)]
+    pub steer_default: String,
+    #[serde(default)]
+    pub checkpoint_retention: usize,
+    #[serde(default)]
+    pub output_truncation_cap: usize,
+    #[serde(default)]
+    pub secret_detection: bool,
+    #[serde(default)]
+    pub theme: String,
 }
 
 #[tauri::command]
-pub fn set_settings(backend: State<'_, Arc<Backend>>, general: GeneralInput) -> Result<(), String> {
+pub fn set_settings(
+    backend: State<'_, Arc<Backend>>,
+    general_input: GeneralInput,
+) -> Result<(), String> {
     let mut config = backend.config.lock().unwrap();
-    config.general = store::GeneralSettings {
-        default_provider: general.default_provider,
-        default_model: general.default_model,
-        default_thinking: general.default_thinking,
-    };
+    let mut general = config.general.clone();
+    general.default_provider = general_input.default_provider;
+    general.default_model = general_input.default_model;
+    general.default_thinking = general_input.default_thinking;
+    general.auto_approve_tools = general_input.auto_approve_tools;
+    general.context_size_cap = general_input.context_size_cap;
+    general.thinking_card_default = general_input.thinking_card_default;
+    general.steer_default = general_input.steer_default;
+    general.checkpoint_retention = general_input.checkpoint_retention;
+    general.output_truncation_cap = general_input.output_truncation_cap;
+    general.secret_detection = general_input.secret_detection;
+    general.theme = general_input.theme;
+    config.general = general;
     store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
 }
 
@@ -814,6 +976,100 @@ pub fn list_tools(backend: State<'_, Arc<Backend>>) -> ToolsView {
 pub fn set_tool_enabled(backend: State<'_, Arc<Backend>>, name: String, enabled: bool) {
     let mut state = backend.tools.lock().unwrap();
     crate::tools::set_enabled(&backend.global_dir, &mut state, &name, enabled);
+}
+
+/// MCP server view (PLAN §3.31). Health is the launch-time
+/// connection result, surfaced by the Tools/MCP loader.
+#[derive(Debug, Serialize)]
+pub struct McpServerView {
+    pub id: String,
+    pub config: mcp::ServerConfig,
+    pub healthy: bool,
+}
+
+#[tauri::command]
+pub fn list_mcp_servers(backend: State<'_, Arc<Backend>>) -> Result<Vec<McpServerView>, String> {
+    let text = std::fs::read_to_string(backend.global.config_file()).map_err(|e| e.to_string())?;
+    let parsed = mcp::parse_config(&text).map_err(|e| e.to_string())?;
+    let healthy = backend.mcp_health.lock().unwrap().clone();
+    Ok(parsed
+        .into_iter()
+        .map(|(id, config)| McpServerView {
+            healthy: healthy.get(&id).copied().unwrap_or(false),
+            id,
+            config,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn save_mcp_server(
+    backend: State<'_, Arc<Backend>>,
+    id: String,
+    config: mcp::ServerConfig,
+) -> Result<(), String> {
+    let mut app_config = backend.config.lock().unwrap();
+    let mut servers = app_config
+        .mcp
+        .get("servers")
+        .cloned()
+        .and_then(|v| v.as_table().cloned())
+        .unwrap_or_default();
+    servers.insert(
+        id,
+        toml::Value::try_from(&config).map_err(|e| e.to_string())?,
+    );
+    app_config
+        .mcp
+        .insert("servers".to_string(), toml::Value::Table(servers));
+    store::save_config(&backend.global.config_file(), &app_config).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_mcp_server(backend: State<'_, Arc<Backend>>, id: String) -> Result<(), String> {
+    let mut app_config = backend.config.lock().unwrap();
+    if let Some(toml::Value::Table(servers)) = app_config.mcp.get_mut("servers") {
+        servers.remove(&id);
+    }
+    store::save_config(&backend.global.config_file(), &app_config).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_mcp_enabled(
+    backend: State<'_, Arc<Backend>>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut app_config = backend.config.lock().unwrap();
+    let Some(toml::Value::Table(servers)) = app_config.mcp.get_mut("servers") else {
+        return Err("no MCP servers configured".to_string());
+    };
+    let Some(toml::Value::Table(server)) = servers.get_mut(&id) else {
+        return Err("server not found".to_string());
+    };
+    server.insert("enabled".to_string(), toml::Value::Boolean(enabled));
+    store::save_config(&backend.global.config_file(), &app_config).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_tools_folder(backend: State<'_, Arc<Backend>>) -> Result<(), String> {
+    let path = backend.global_dir.join("tools");
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

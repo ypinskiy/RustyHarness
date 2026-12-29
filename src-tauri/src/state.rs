@@ -55,12 +55,13 @@ pub struct ToolView {
 }
 
 /// Serializable settings (keys never leave the backend).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct SettingsView {
-    pub default_provider: Option<String>,
-    pub default_model: Option<String>,
-    pub default_thinking: Option<String>,
+    pub general: store::GeneralSettings,
+    pub diagnostics: store::DiagnosticsSettings,
+    pub compaction: store::CompactionSettings,
     pub providers: Vec<ProviderView>,
+    pub model_overrides: std::collections::BTreeMap<String, provider::ModelCapabilityOverrides>,
 }
 
 /// The currently running turn, if any.
@@ -108,6 +109,8 @@ pub struct Backend {
     pub context_windows: Mutex<std::collections::HashMap<String, usize>>,
     /// Live file watcher for the selected workspace (Phase 7).
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Launch-time MCP connection health by server id.
+    pub mcp_health: Mutex<std::collections::HashMap<String, bool>>,
     pub global_dir: PathBuf,
 }
 
@@ -137,6 +140,7 @@ impl Backend {
             pending: Mutex::new(PendingRequests::default()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
+            mcp_health: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -159,6 +163,7 @@ impl Backend {
             pending: Mutex::new(PendingRequests::default()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
+            mcp_health: Mutex::new(std::collections::HashMap::new()),
         }
     }
 

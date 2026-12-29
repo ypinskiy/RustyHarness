@@ -13,6 +13,7 @@ interface HeaderProps {
   onThinkingChange: (level: string) => void;
   context: { used: number; total: number; estimated: boolean; breakdown: ContextBreakdown } | null;
   onUndo?: () => void;
+  onOpenSettings?: () => void;
 }
 
 /** Header with provider/model/thinking pickers and the
@@ -28,6 +29,7 @@ export default function Header({
   onThinkingChange,
   context,
   onUndo,
+  onOpenSettings,
 }: HeaderProps) {
   return (
     <header className="flex items-center gap-3 border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
@@ -85,6 +87,15 @@ export default function Header({
             className="rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700"
           >
             Undo last turn
+          </button>
+        )}
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700"
+          >
+            Settings
           </button>
         )}
         {context && (

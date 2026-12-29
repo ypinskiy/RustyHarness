@@ -12,6 +12,7 @@ workspace = true
 chrono = { workspace = true }
 directories = { workspace = true }
 harness-core = { workspace = true }
+provider = { path = "../provider" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

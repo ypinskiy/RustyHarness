@@ -530,39 +530,49 @@ reference; this file is the execution order.
 
 ## Phase 9 — Settings: providers, models & thinking
 
-- [ ] Settings view: Providers tab — add/edit/delete/duplicate,
+> Implementation complete 2026-12-28: config schema
+> ([compaction] per PLAN §5.4 with clamping on load,
+> diagnostics include_warnings, general extensions,
+> model_overrides); provider CRUD + duplicate,
+> fetch/test against unsaved input, capability overrides;
+> Settings UI with six tabs (Providers w/ presets,
+> Tools, Compaction, MCP, Diagnostics, General).
+> QA bullet (live LM Studio + cloud provider) remains manual.
+
+
+- [x] Settings view: Providers tab — add/edit/delete/duplicate,
       base URL, API key (masked after entry), custom headers, default
       model; "Fetch models" populates list (manual add also allowed);
       "Test connection" with clear success/failure feedback.
-- [ ] Presets: OpenAI, OpenRouter, LM Studio, Ollama, vLLM, LocalAI —
+- [x] Presets: OpenAI, OpenRouter, LM Studio, Ollama, vLLM, LocalAI —
       prefill base URL only; user can edit everything.
-- [ ] Per-model capability flags: probed values (§3.26) shown with
+- [x] Per-model capability flags: probed values (§3.26) shown with
       badges, user overrides win; default unknown → no thinking sent.
       Thinking picker hides/disables levels for non-reasoning models
       with an explanatory hint.
-- [ ] Tools tab (PLAN §3.16): list every loaded tool — seeded and
+- [x] Tools tab (PLAN §3.16): list every loaded tool — seeded and
       user-added — with version, `builtin` provenance, and validation
       errors; enable/disable any tool (persisted, effective immediately
       for the already-loaded set); "Restore built-in" for deleted
       seeded folders; "Open tools folder" button; prominent notice
       that adding/editing/removing tool folders requires a restart.
-- [ ] Compaction tab (PLAN §3.14, schema in PLAN §5.4): enable/disable,
+- [x] Compaction tab (PLAN §3.14, schema in PLAN §5.4): enable/disable,
       trigger threshold (50–95%), keep-last-N turns (1–20), max summary
       length, compaction model ("use active model" or dedicated
       provider/model picker), preserve-in-summary toggles. Persist in
       `config.toml` under `[compaction]`; clamp invalid values on load
       and show the effective value. Tests: persistence, clamping,
       dedicated-model selection.
-- [ ] MCP tab (PLAN §3.31, schema in PLAN §5.6): add/edit/delete
+- [x] MCP tab (PLAN §3.31, schema in PLAN §5.6): add/edit/delete
       servers (stdio / Streamable HTTP), enable/disable, health status
       from the launch-time connection, restart-required notice.
-- [ ] Diagnostics settings (PLAN §3.27): auto-run toggle, check-command
+- [x] Diagnostics settings (PLAN §3.27): auto-run toggle, check-command
       override, include-warnings toggle.
-- [ ] General tab: auto-approve tools, context size cap, thinking-card
+- [x] General tab: auto-approve tools, context size cap, thinking-card
       default, steer default (Queue/Steer), checkpoint retention,
       output truncation cap, secret detection toggle, theme (if time).
       Persisted in `config.toml`.
-- [ ] Tests: provider CRUD, model fetch parsing, thinking mapping
+- [x] Tests: provider CRUD, model fetch parsing, thinking mapping
       integration with Phase 2 table.
 - [ ] **QA:** add LM Studio + one cloud provider; fetch models, switch
       model/thinking live, verify next turn uses the new settings.
