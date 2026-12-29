@@ -156,8 +156,9 @@ async fn environment_is_sanitized_and_workspace_injected() {
     // Either side may carry the Windows verbatim (\\?\)
     // prefix; compare with it stripped from both.
     let normalize = |value: &str| value.strip_prefix(r"\\?\").unwrap_or(value);
+    let workspace = dir.path().to_string_lossy().into_owned();
     assert!(
-        normalize(&out.content).contains(normalize(&dir.path().to_string_lossy())),
+        normalize(&out.content).contains(normalize(&workspace)),
         "{}",
         out.content
     );
