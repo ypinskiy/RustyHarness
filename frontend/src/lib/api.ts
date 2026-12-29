@@ -36,6 +36,7 @@ export interface TurnRecord {
   idle_ms: number;
   tool_calls: number;
   mutations: number;
+  verified: boolean;
   started_at: string;
 }
 
@@ -258,6 +259,15 @@ export async function selectWorkspace(id: string): Promise<void> {
   return invoke("select_workspace", { id });
 }
 
+export type ResumeWarning =
+  | { kind: "version_changed"; tool: string; was: string; now: string }
+  | { kind: "disabled"; tool: string }
+  | { kind: "removed"; tool: string };
+
+export async function resumeWarnings(workspaceId: string, sessionId: string): Promise<ResumeWarning[]> {
+  return invoke("resume_warnings", { workspaceId, sessionId });
+}
+
 export async function listSessions(workspaceId: string): Promise<SessionView[]> {
   return invoke("list_sessions", { workspaceId });
 }
@@ -414,6 +424,22 @@ export async function saveModelOverride(
   overrides: ModelCapabilityOverrides,
 ): Promise<void> {
   return invoke("save_model_override", { key, overrides });
+}
+
+export interface SkillView {
+  name: string;
+  description: string;
+  activation: string;
+  source: string;
+  enabled: boolean;
+}
+
+export async function listSkills(workspaceId: string): Promise<SkillView[]> {
+  return invoke("list_skills", { workspaceId });
+}
+
+export async function setSkillEnabled(name: string, enabled: boolean): Promise<void> {
+  return invoke("set_skill_enabled", { name, enabled });
 }
 
 export interface ExtensionView {

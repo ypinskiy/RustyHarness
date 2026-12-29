@@ -57,6 +57,7 @@ const turn: TurnRecord = {
   idle_ms: 0,
   tool_calls: 1,
   mutations: 0,
+  verified: true,
   started_at: "2026-12-28T10:00:00Z",
 };
 

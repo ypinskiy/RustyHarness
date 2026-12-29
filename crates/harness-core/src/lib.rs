@@ -17,6 +17,7 @@ pub mod logging;
 pub mod loop_;
 pub mod model;
 pub mod prompt;
+pub mod secrets;
 pub mod tool;
 
 pub use approval::{

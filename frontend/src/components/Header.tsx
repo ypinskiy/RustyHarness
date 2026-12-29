@@ -40,21 +40,27 @@ export default function Header({
   return (
     <header className="flex items-center gap-3 border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
       <h1 className="text-lg font-semibold">RustyHarness</h1>
-      <label className="flex items-center gap-1 text-sm">
-        Provider
-        <select
-          aria-label="Provider"
-          value={providerId}
-          onChange={(e) => onProviderChange(e.target.value)}
-          className="rounded border border-neutral-300 px-1 py-1 dark:border-neutral-700 dark:bg-neutral-900"
-        >
-          {providers.map((provider) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {providers.length === 0 ? (
+        <p role="status" className="text-sm text-neutral-500">
+          No providers — add one in Settings.
+        </p>
+      ) : (
+        <label className="flex items-center gap-1 text-sm">
+          Provider
+          <select
+            aria-label="Provider"
+            value={providerId}
+            onChange={(e) => onProviderChange(e.target.value)}
+            className="rounded border border-neutral-300 px-1 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+          >
+            {providers.map((provider) => (
+              <option key={provider.id} value={provider.id}>
+                {provider.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label className="flex items-center gap-1 text-sm">
         Model
         <select

@@ -79,6 +79,8 @@ impl TurnInput {
 #[derive(Debug, Clone)]
 pub struct LoopConfig {
     pub turn_cap: usize,
+    /// Run secret detection over tool results (PLAN §3.29).
+    pub secret_detection: bool,
     /// Tool names whose successful execution counts as
     /// verification for the §3.19 gate. Empty disables the gate.
     pub verification_tool_names: HashSet<String>,
@@ -88,6 +90,7 @@ impl Default for LoopConfig {
     fn default() -> Self {
         Self {
             turn_cap: 25,
+            secret_detection: true,
             verification_tool_names: HashSet::new(),
         }
     }
@@ -114,6 +117,9 @@ pub struct TurnStats {
     pub idle_ms: u64,
     pub tool_calls: usize,
     pub mutations: usize,
+    /// Whether a verification tool confirmed the turn's work
+    /// (§3.19); false when the gate is disabled or unmet.
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -180,15 +186,25 @@ fn parse_args(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!({ "_raw": raw }))
 }
 
-fn record_tool_result(history: &mut Vec<Message>, call: &ToolCall, output: &ToolOutput) {
+fn record_tool_result(
+    history: &mut Vec<Message>,
+    call: &ToolCall,
+    output: &ToolOutput,
+    secret_detection: bool,
+) {
+    let (content, redacted) = if secret_detection {
+        crate::secrets::detect_and_redact(&output.content)
+    } else {
+        (output.content.clone(), false)
+    };
     history.push(Message::new(
         MessageRole::Tool,
         vec![Block::ToolResult {
             tool_call_id: call.id.clone(),
             tool: call.name.clone(),
-            content: output.content.clone(),
+            content,
             is_error: output.is_error,
-            redacted: false,
+            redacted,
         }],
     ));
 }
@@ -478,7 +494,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 let pause_started = Instant::now();
                 let output = handle_ask_user(&hooks, &call).await;
                 idle_ms += elapsed_ms(pause_started);
-                record_tool_result(history, &call, &output);
+                record_tool_result(history, &call, &output, config.secret_detection);
                 stats.tool_calls += 1;
                 index += 1;
                 continue;
@@ -489,6 +505,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     history,
                     &call,
                     &ToolOutput::error(format!("Unknown tool: {}", call.name)),
+                    config.secret_detection,
                 );
                 stats.tool_calls += 1;
                 index += 1;
@@ -576,7 +593,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                         started,
                         &*hooks.reporter,
                     );
-                    record_tool_result(history, &c, &output);
+                    record_tool_result(history, &c, &output, config.secret_detection);
                     stats.tool_calls += 1;
                     if config.verification_tool_names.contains(&c.name) && !output.is_error {
                         verified = true;
@@ -612,7 +629,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     started,
                     &*hooks.reporter,
                 );
-                record_tool_result(history, &call, &output);
+                record_tool_result(history, &call, &output, config.secret_detection);
                 stats.tool_calls += 1;
                 index += 1;
                 continue;
@@ -647,7 +664,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     started,
                     &*hooks.reporter,
                 );
-                record_tool_result(history, &call, &output);
+                record_tool_result(history, &call, &output, config.secret_detection);
                 stats.tool_calls += 1;
                 index += 1;
                 continue;
@@ -685,7 +702,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             if !output.is_error && config.verification_tool_names.contains(&call.name) {
                 verified = true;
             }
-            record_tool_result(history, &call, &output);
+            record_tool_result(history, &call, &output, config.secret_detection);
             stats.tool_calls += 1;
             index += 1;
         }
@@ -723,6 +740,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
     }
     stats.idle_ms = idle_ms;
     stats.active_ms = elapsed_ms(turn_started).saturating_sub(idle_ms);
+    stats.verified = matches!(verification, crate::hooks::VerificationStatus::Verified);
     hooks.reporter.report(crate::hooks::StreamEvent::TurnDone {
         status: format!("{turn_status:?}"),
         stats: stats.clone(),

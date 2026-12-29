@@ -45,7 +45,7 @@ function ThinkingCard({ block }: { block: Extract<Block, { type: "thinking" }> }
       }}
       className="rounded border border-dashed border-neutral-400 bg-neutral-50 px-3 py-1 dark:bg-neutral-900"
     >
-      <summary className="cursor-pointer text-sm italic text-neutral-600 dark:text-neutral-400">
+      <summary aria-label="Toggle thinking section" className="cursor-pointer text-sm italic text-neutral-600 dark:text-neutral-400">
         {streaming ? "Thinking…" : "Thinking"}
         <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} liveLabel="Thinking…" />
       </summary>
@@ -83,7 +83,7 @@ function ToolCard({
           : "border-neutral-300 dark:border-neutral-700"
       }`}
     >
-      <summary className="cursor-pointer font-mono text-sm">
+      <summary aria-label={`Toggle tool call ${block.tool}`} className="cursor-pointer font-mono text-sm">
         {statusIcon(block.status)} {block.tool}
         {summary ? ` ${summary}` : ""}
         {block.tool_version ? ` · v${block.tool_version}` : ""}
@@ -144,7 +144,7 @@ function renderBlock(
     case "compaction":
       return (
         <details className="rounded border border-neutral-300 px-3 py-1 dark:border-neutral-700">
-          <summary className="cursor-pointer text-sm">
+          <summary aria-label="Toggle compaction summary" className="cursor-pointer text-sm">
             Compaction — {block.compacted_turn_count} turns archived, {block.kept_turn_count} kept
             {block.duration_ms != null && ` · ${formatElapsed(block.duration_ms)}`}
           </summary>
@@ -164,6 +164,14 @@ function TurnFooter({ turn }: { turn: TurnRecord }) {
       ↑ {(turn.prompt_tokens / 1000).toFixed(1)}k · ↓ {(turn.completion_tokens / 1000).toFixed(1)}k ·{" "}
       {(turn.total_tokens / 1000).toFixed(1)}k total{turn.estimated ? " (est.)" : ""} · {turn.model} · Took{" "}
       {formatElapsed(turn.active_ms)}
+      {turn.mutations > 0 &&
+        (turn.verified ? (
+          <span className="ml-2 rounded bg-green-100 px-1 text-green-800 dark:bg-green-950">verified</span>
+        ) : (
+          <span className="ml-2 rounded bg-amber-100 px-1 text-amber-800 dark:bg-amber-950">
+            Tests not confirmed
+          </span>
+        ))}
     </p>
   );
 }
@@ -174,10 +182,12 @@ export default function ChatPane({
   messages,
   turns = [],
   provenance = {},
+  onFork,
 }: {
   messages: Message[];
   turns?: TurnRecord[];
   provenance?: Record<string, boolean | null>;
+  onFork?: (messageId: string) => void;
 }) {
   if (messages.length === 0) {
     return (
@@ -213,9 +223,19 @@ export default function ChatPane({
                   : ""
               }
             >
-              <h3 className="mb-1 text-xs font-semibold uppercase text-neutral-500">
+              <h3 className="mb-1 flex items-center text-xs font-semibold uppercase text-neutral-500">
                 {message.role}
                 {message.steered && " · steered"}
+                {message.role === "user" && onFork && (
+                  <button
+                    type="button"
+                    aria-label={`Fork session at this message`}
+                    onClick={() => onFork(message.id)}
+                    className="ml-auto rounded border border-neutral-400 px-1 py-0.5 text-[10px] normal-case dark:border-neutral-600"
+                  >
+                    Fork
+                  </button>
+                )}
               </h3>
               <div className="space-y-2">
                 {message.blocks.map((block, blockIndex) => (

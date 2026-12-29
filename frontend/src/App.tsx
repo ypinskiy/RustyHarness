@@ -9,7 +9,7 @@ import FileTree from "./components/FileTree";
 import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
 import SettingsView from "./components/SettingsView";
-import { compactNow } from "./lib/api";
+import { compactNow, forkSession, resumeWarnings, type ResumeWarning } from "./lib/api";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
 import Sidebar from "./components/Sidebar";
@@ -66,6 +66,7 @@ export default function App(): React.JSX.Element {
   const [todoContent, setTodoContent] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [resumeAlerts, setResumeAlerts] = useState<ResumeWarning[]>([]);
   const [gitState, setGitState] = useState<RepoStatus | null>(null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [diffText, setDiffText] = useState("");
@@ -121,6 +122,7 @@ export default function App(): React.JSX.Element {
 
   const openSession = useCallback(async (wsId: string, sessId: string) => {
     const loaded = await loadSession(wsId, sessId);
+    void resumeWarnings(wsId, sessId).then(setResumeAlerts).catch(() => setResumeAlerts([]));
     setSession(loaded);
     setSessionId(sessId);
     setStream(initialStreamState(loaded.messages));
@@ -268,6 +270,20 @@ export default function App(): React.JSX.Element {
     (gitState?.staged ?? []).concat(gitState?.unstaged ?? [], gitState?.untracked ?? []).map((entry) => entry.path),
   );
 
+  const handleFork = useCallback(
+    async (messageId: string) => {
+      if (!workspaceId || !sessionId) return;
+      try {
+        const forked = await forkSession(workspaceId, sessionId, messageId);
+        setStatus(`Forked session ${forked.id.slice(0, 8)}…`);
+        await openSession(workspaceId, forked.id);
+      } catch (err) {
+        setStatus(`Fork failed: ${String(err)}`);
+      }
+    },
+    [openSession, sessionId, workspaceId],
+  );
+
   const handleCompact = useCallback(async () => {
     if (!workspaceId || !sessionId) return;
     try {
@@ -330,7 +346,7 @@ export default function App(): React.JSX.Element {
         }
       />
       {showSettings && (
-        <SettingsView onClose={() => setShowSettings(false)} onSaved={() => void listProviders().then(setProviders)} />
+        <SettingsView onClose={() => setShowSettings(false)} onSaved={() => void listProviders().then(setProviders)} workspaceId={workspaceId} />
       )}
       {!showSettings && (
       <div className="flex flex-1 overflow-hidden">
@@ -391,10 +407,24 @@ export default function App(): React.JSX.Element {
           <ProjectSummary content={projectContent} />
           <TodoPanel content={todoContent} />
           <div className="flex-1 overflow-hidden">
-            <ChatPane
+            {resumeAlerts.length > 0 && (
+            <div role="alert" className="mx-4 mt-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+              {resumeAlerts.map((warning, index) => (
+                <p key={index}>
+                  {warning.kind === "version_changed" && (
+                    <>`{warning.tool}` was v{warning.was} when this session ran; it is now v{warning.now} — history shows what it did then.</>
+                  )}
+                  {warning.kind === "disabled" && <>`{warning.tool}` is currently disabled.</>}
+                  {warning.kind === "removed" && <>`{warning.tool}` was removed.</>}
+                </p>
+              ))}
+            </div>
+          )}
+          <ChatPane
               messages={stream.messages}
               turns={session?.turns ?? []}
               provenance={provenance}
+              onFork={(messageId) => void handleFork(messageId)}
             />
           </div>
           {stream.lastError && (

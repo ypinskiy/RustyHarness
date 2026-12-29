@@ -31,7 +31,7 @@ export default function ApprovalCard({
       className="border-t border-amber-400 bg-amber-50 px-4 py-3 dark:bg-amber-950"
     >
       <details open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-        <summary className="cursor-pointer">
+        <summary aria-label="Toggle approval details" className="cursor-pointer">
           <strong>{prompt.tool}</strong> ({prompt.side_effects}) — approve?
           <Elapsed startedAt={requestedAt} liveLabel="Waiting" />
         </summary>

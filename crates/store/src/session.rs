@@ -46,6 +46,8 @@ pub struct TurnRecord {
     pub idle_ms: u64,
     pub tool_calls: usize,
     pub mutations: usize,
+    #[serde(default)]
+    pub verified: bool,
     pub started_at: DateTime<Utc>,
 }
 
@@ -63,6 +65,7 @@ impl TurnRecord {
             idle_ms: stats.idle_ms,
             tool_calls: stats.tool_calls,
             mutations: stats.mutations,
+            verified: stats.verified,
             started_at,
         }
     }
@@ -476,6 +479,7 @@ mod tests {
             idle_ms: 1_000,
             tool_calls: 1,
             mutations: 0,
+            verified: true,
         };
         session.record_turn(&stats);
         assert_eq!(session.stats.prompt_tokens, 100);

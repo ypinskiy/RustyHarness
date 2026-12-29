@@ -12,3 +12,16 @@ body {
     "Segoe UI",
     sans-serif;
 }
+
+/* Visible keyboard focus everywhere (Phase 11 a11y pass). */
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

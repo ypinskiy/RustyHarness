@@ -6,6 +6,7 @@ import {
   fetchModels,
   getSettings,
   listExtensions,
+  listSkills,
   listMcpServers,
   listTools,
   openToolsFolder,
@@ -17,6 +18,7 @@ import {
   setCompaction,
   setDiagnostics,
   setExtensionEnabled,
+  setSkillEnabled,
   setMcpEnabled,
   setSettings,
   setToolEnabled,
@@ -34,14 +36,15 @@ import {
 } from "../lib/api";
 
 
-type Tab = "providers" | "tools" | "compaction" | "mcp" | "extensions" | "diagnostics" | "general";
+type Tab = "providers" | "tools" | "skills" | "compaction" | "mcp" | "extensions" | "diagnostics" | "general";
 
 interface SettingsViewProps {
   onClose: () => void;
   onSaved: () => void;
+  workspaceId?: string | null;
 }
 
-export default function SettingsView({ onClose, onSaved }: SettingsViewProps) {
+export default function SettingsView({ onClose, onSaved, workspaceId }: SettingsViewProps) {
   const [settings, setSettingsState] = useState<SettingsView | null>(null);
   const [tab, setTab] = useState<Tab>("providers");
   const [status, setStatus] = useState("");
@@ -74,6 +77,7 @@ export default function SettingsView({ onClose, onSaved }: SettingsViewProps) {
           [
             ["providers", "Providers"],
             ["tools", "Tools"],
+            ["skills", "Skills"],
             ["compaction", "Compaction"],
             ["mcp", "MCP"],
             ["extensions", "Extensions"],
@@ -104,6 +108,7 @@ export default function SettingsView({ onClose, onSaved }: SettingsViewProps) {
         <ProvidersTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
       )}
       {tab === "tools" && <ToolsTab />}
+      {tab === "skills" && <SkillsTab workspaceId={workspaceId} />}
       {tab === "compaction" && (
         <CompactionTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
       )}
@@ -618,6 +623,47 @@ function ExtensionsTab() {
                 Tool definitions (not executable): {extension.tool_definitions.map((tool) => tool.name).join(", ")}
               </p>
             )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SkillsTab({ workspaceId }: { workspaceId?: string | null }) {
+  const [skills, setSkills] = useState<import("../lib/api").SkillView[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!workspaceId) return;
+    void listSkills(workspaceId)
+      .then(setSkills)
+      .catch((err) => setError(String(err)));
+  }, [workspaceId]);
+  if (!workspaceId) return <p className="text-sm text-neutral-500">Select a workspace to see its skills.</p>;
+  if (error) return <p role="alert" className="text-sm text-red-600">{error}</p>;
+  return (
+    <div>
+      <p className="mb-3 text-sm text-neutral-500">
+        Skills merge from global, project, and extension folders (project wins).
+        Disabling takes effect on the next turn.
+      </p>
+      {skills.length === 0 && <p className="text-sm text-neutral-500">No skills found.</p>}
+      <ul>
+        {skills.map((skill) => (
+          <li key={skill.name} className="mb-2 flex items-center gap-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+            <div>
+              <span className="font-semibold">{skill.name}</span>{" "}
+              <span className="text-xs text-neutral-500">{skill.activation} · {skill.source || "disabled"}</span>
+              {skill.description && <div className="text-xs text-neutral-500">{skill.description}</div>}
+            </div>
+            <label className="ml-auto flex items-center gap-1 text-sm">
+              <input
+                type="checkbox"
+                checked={skill.enabled}
+                onChange={(e) => void setSkillEnabled(skill.name, e.target.checked).then(() => setSkills(skills.map((s) => (s.name === skill.name ? { ...s, enabled: e.target.checked } : s))))}
+              />
+              Enabled
+            </label>
           </li>
         ))}
       </ul>

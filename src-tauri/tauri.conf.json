@@ -25,13 +25,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis",
+      "dmg",
+      "appimage",
+      "deb"
+    ],
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"
     ],
     "resources": [
       "../builtin-tools/dist"
-    ]
+    ],
+    "windows": {}
   }
 }

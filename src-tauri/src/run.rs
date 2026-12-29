@@ -9,8 +9,7 @@ use futures_util::StreamExt;
 
 use async_trait::async_trait;
 use harness_core::{
-    ApprovalDecision, ApprovalRequest, Approver, CancellationToken, Hooks, LoopConfig, Message,
-    TurnInput,
+    ApprovalDecision, ApprovalRequest, Approver, CancellationToken, Hooks, Message, TurnInput,
     hooks::{AskUserHandler, AskUserQuestion, SteerSource, StreamEvent, StreamReporter},
 };
 use provider::{OpenAiCompatibleProvider, ThinkingLevel};
@@ -544,7 +543,11 @@ pub async fn run_turn_task(
             )),
             &registry,
             hooks,
-            &LoopConfig::default(),
+            &{
+                let mut config = harness_core::loop_::LoopConfig::default();
+                config.secret_detection = backend.config.lock().unwrap().general.secret_detection;
+                config
+            },
             &workspace_root,
             &sources,
             input,

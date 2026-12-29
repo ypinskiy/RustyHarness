@@ -109,6 +109,7 @@ pub fn run() {
             commands::compaction_status,
             commands::list_extensions,
             commands::set_extension_enabled,
+            commands::resume_warnings,
             commands::list_tree,
             commands::git_status,
             commands::git_diff,

@@ -181,6 +181,52 @@ pub fn load_session(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResumeWarningView {
+    VersionChanged {
+        tool: String,
+        was: String,
+        now: String,
+    },
+    Disabled {
+        tool: String,
+    },
+    Removed {
+        tool: String,
+    },
+}
+
+/// Compare the session's tool-version snapshot with the
+/// currently loaded tools (§3.32).
+#[tauri::command]
+pub fn resume_warnings(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    session_id: String,
+) -> Result<Vec<ResumeWarningView>, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+    let session = backend
+        .sessions
+        .load(workspace_id, session_id)
+        .map_err(|e| e.to_string())?;
+    let state = backend.tools.lock().unwrap();
+    let available: Vec<tools::ToolInfo> = state.build_registry().list();
+    Ok(
+        store::resume_warnings(&session, &available, &state.disabled)
+            .into_iter()
+            .map(|warning| match warning {
+                store::ResumeWarning::VersionChanged { tool, was, now } => {
+                    ResumeWarningView::VersionChanged { tool, was, now }
+                }
+                store::ResumeWarning::Disabled { tool } => ResumeWarningView::Disabled { tool },
+                store::ResumeWarning::Removed { tool } => ResumeWarningView::Removed { tool },
+            })
+            .collect(),
+    )
+}
+
 #[tauri::command]
 pub fn rename_session(
     backend: State<'_, Arc<Backend>>,

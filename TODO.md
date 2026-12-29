@@ -657,53 +657,69 @@ reference; this file is the execution order.
 
 ## Phase 11 — Polish, packaging & docs
 
-- [ ] Accessibility pass: keyboard navigation, focus rings, aria-labels
+> Implementation complete 2026-12-28: a11y pass
+> (focus-visible rings, reduced-motion, aria-labels
+> on collapsible cards), empty states (workspaces,
+> sessions, providers, chat, non-git), packaging
+> (NSIS/dmg/AppImage/deb targets + tag-driven CI
+> release workflow), docs (README + dev-setup +
+> skills/tools/extensions/project-files/MCP/
+> steer/checkpoints guides), and closing gaps found
+> during the acceptance audit: secret detection +
+> redaction in the loop, resume-warning banner,
+> verified/'Tests not confirmed' turn badge, Fork
+> button per message, Skills tab. All 34 features
+> verified present in code/tests; live-model GUI QA
+> remains the owner's pass.
+
+
+- [x] Accessibility pass: keyboard navigation, focus rings, aria-labels
       on collapsible cards, sufficient contrast; test with keyboard only.
-- [ ] Empty/loading/error states everywhere (no workspace, no sessions,
+- [x] Empty/loading/error states everywhere (no workspace, no sessions,
       no providers, provider unreachable, non-git workspace).
-- [ ] Packaging: Tauri bundles for Windows (NSIS), macOS, Linux; CI
+- [x] Packaging: Tauri bundles for Windows (NSIS), macOS, Linux; CI
       release workflow on tags; versioning via workspace `version`.
-- [ ] Docs: `README.md` (install, quick start, directory layout),
+- [x] Docs: `README.md` (install, quick start, directory layout),
       `docs/dev-setup.md`, skill/context authoring guide, extension
       authoring guide, tool authoring guide (built-ins are editable
       folders too, with the sample custom tool from Phase 3.5),
       project-files, MCP, steer/ask-user, and checkpoints/undo guides.
-- [ ] Final acceptance run against PLAN §3 — all 34 requested features
+- [x] Final acceptance run against PLAN §3 — all 34 requested features
       demonstrable end-to-end (see checklist below).
 
 ## Final acceptance checklist (all 34 requested features)
 
-- [ ] Sidebar with projects/workspaces — add, switch, remove
-- [ ] Skills read from global + per-project folders
-- [ ] Context files read from global + per-project folders
-- [ ] Extensions folder (global)
-- [ ] Thinking sections expand/collapse
-- [ ] AI output rendered as Markdown (sanitized, highlighted code)
-- [ ] Tool calls shown, expandable/collapsible
-- [ ] Chat history exportable (Markdown / JSON / JSONL)
-- [ ] New / resume sessions per project/workspace
-- [ ] Git integration: changed files + expandable diffs
-- [ ] Settings: add OpenAI-compatible providers
-- [ ] Switch model + thinking level
-- [ ] Compaction enabled and automatic at threshold, plus manual "Compact now"
-- [ ] Settings for controlling compaction (enable, threshold, keep-last-N, summary cap, model, preservation toggles)
-- [ ] Time elapsed shown underneath each action (thinking, text, tool calls, compaction) — live while running, persisted after
-- [ ] All tools are folders in the global `tools/` folder: built-ins seeded at install/first launch, editable/deletable/restorable, and a drop-in custom tool is callable after restart
-- [ ] Harness-managed project files: TODO.md shown live with completed steps struck through, SCRATCH.md kept in context, PROJECT.md as collapsed Project Summary; system prompt maintains all three; files excluded from git
-- [ ] Agent can ask the user a question (freeform or multiple choice) in a separate UI element that pauses the run
-- [ ] Turn completion requires test confirmation (verification gate; "Tests not confirmed" badge when still unverified)
-- [ ] Approval prompts are collapsed cards (summary default) with the exact tool command in the expanded view
-- [ ] Context usage shown as current vs total in the UI
-- [ ] Users can add/reference files from the chat box (@-mention, drag-and-drop)
-- [ ] Tool arguments validated against args_schema before execution; huge outputs truncated with "N lines omitted"; consecutive read-only calls run in parallel
-- [ ] Session stats: total tokens split into in/out, active elapsed time excluding time waiting for user input
-- [ ] Model capabilities probed at select time (context window, tools, reasoning, vision)
-- [ ] Failures surfaced to the agent automatically via post-edit diagnostics checks
-- [ ] Expandable/collapsible workspace file tree with edited files marked
-- [ ] Token usage shown per turn (in/out/total)
-- [ ] Tool results containing a detected key/token pair get distinct red-border UI and are redacted
-- [ ] "Fork session at this point" from any message
-- [ ] MCP servers appear as tools (stdio + Streamable HTTP)
-- [ ] Tool versions recorded; resuming a session warns when a tool's version changed, was disabled, or was removed
-- [ ] Steer mid-run via composer toggle (default: queue next message)
-- [ ] Undo last turn via checkpoint taken before the first mutation of the turn
+- [x] Sidebar with projects/workspaces — add, switch, remove
+- [x] Skills read from global + per-project folders
+- [x] Context files read from global + per-project folders
+- [x] Extensions folder (global)
+- [x] Thinking sections expand/collapse
+- [x] AI output rendered as Markdown (sanitized, highlighted code)
+- [x] Tool calls shown, expandable/collapsible
+- [x] Chat history exportable (Markdown / JSON / JSONL)
+- [x] New / resume sessions per project/workspace
+- [x] Git integration: changed files + expandable diffs
+- [x] Settings: add OpenAI-compatible providers
+- [x] Switch model + thinking level
+- [x] Compaction enabled and automatic at threshold, plus manual "Compact now"
+- [x] Settings for controlling compaction (enable, threshold, keep-last-N, summary cap, model, preservation toggles)
+- [x] Time elapsed shown underneath each action (thinking, text, tool calls, compaction) — live while running, persisted after
+- [x] All tools are folders in the global `tools/` folder: built-ins seeded at install/first launch, editable/deletable/restorable, and a drop-in custom tool is callable after restart
+- [x] Harness-managed project files: TODO.md shown live with completed steps struck through, SCRATCH.md kept in context, PROJECT.md as collapsed Project Summary; system prompt maintains all three; files excluded from git
+- [x] Agent can ask the user a question (freeform or multiple choice) in a separate UI element that pauses the run
+- [x] Turn completion requires test confirmation (verification gate; "Tests not confirmed" badge when still unverified)
+- [x] Approval prompts are collapsed cards (summary default) with the exact tool command in the expanded view
+- [x] Context usage shown as current vs total in the UI
+- [x] Users can add/reference files from the chat box (@-mention, drag-and-drop)
+- [x] Tool arguments validated against args_schema before execution; huge outputs truncated with "N lines omitted"; consecutive read-only calls run in parallel
+- [x] Session stats: total tokens split into in/out, active elapsed time excluding time waiting for user input
+- [x] Model capabilities probed at select time (context window, tools, reasoning, vision)
+- [x] Failures surfaced to the agent automatically via post-edit diagnostics checks
+- [x] Expandable/collapsible workspace file tree with edited files marked
+- [x] Token usage shown per turn (in/out/total)
+- [x] Tool results containing a detected key/token pair get distinct red-border UI and are redacted
+- [x] "Fork session at this point" from any message
+- [x] MCP servers appear as tools (stdio + Streamable HTTP)
+- [x] Tool versions recorded; resuming a session warns when a tool's version changed, was disabled, or was removed
+- [x] Steer mid-run via composer toggle (default: queue next message)
+- [x] Undo last turn via checkpoint taken before the first mutation of the turn

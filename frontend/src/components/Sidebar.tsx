@@ -41,6 +41,9 @@ export default function Sidebar({
           +
         </button>
       </div>
+      {workspaces.length === 0 && (
+        <p className="px-3 py-2 text-sm text-neutral-500">No workspaces yet — add a folder.</p>
+      )}
       <ul className="max-h-48 overflow-auto">
         {workspaces.map((workspace) => (
           <li key={workspace.id}>
@@ -68,6 +71,9 @@ export default function Sidebar({
           +
         </button>
       </div>
+      {sessions.length === 0 && (
+        <p className="px-3 py-2 text-sm text-neutral-500">No sessions yet — start one.</p>
+      )}
       <ul className="flex-1 overflow-auto">
         {sessions.map((session) => (
           <li key={session.id} className="group flex items-center">
