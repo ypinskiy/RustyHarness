@@ -10,6 +10,7 @@ import {
 import { initialSteerState, reduceSteer, type QueuedMessage } from "../lib/steer";
 
 interface ComposerProps {
+  defaultSteerMode?: string;
   running: boolean;
   onSend: (text: string, attachments: Attachment[]) => void;
   onStop: () => void;
@@ -25,6 +26,7 @@ const STEER_KEY = "rustyharness.steer-mode";
  * Shift+Enter inserts a newline. While a run is active,
  * Queue mode shows cancellable chips; Steer mode injects. */
 export default function Composer({
+  defaultSteerMode,
   running,
   onSend,
   onStop,
@@ -38,7 +40,10 @@ export default function Composer({
   const [error, setError] = useState<string | null>(null);
   const [steerState, setSteerState] = useState(() =>
     initialSteerState(
-      typeof localStorage !== "undefined" && localStorage.getItem(STEER_KEY) === "steer"
+      defaultSteerMode === "steer" ||
+        (defaultSteerMode === undefined &&
+          typeof localStorage !== "undefined" &&
+          localStorage.getItem(STEER_KEY) === "steer")
         ? "steer"
         : "queue",
     ),
@@ -106,7 +111,7 @@ export default function Composer({
 
   return (
     <form
-      className="border-t border-neutral-300 px-4 py-3 dark:border-neutral-700"
+      className="border-t border-line px-4 py-3 border-line"
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -122,7 +127,7 @@ export default function Composer({
           {attachments.map((attachment) => (
             <span
               key={attachment.name}
-              className="flex items-center gap-1 rounded bg-neutral-200 px-2 py-0.5 text-xs dark:bg-neutral-800"
+              className="flex items-center gap-1 rounded bg-surface-3 px-2 py-0.5 text-xs bg-surface-3"
             >
               {attachment.name} · ~{attachment.tokenEstimate} tok
               <button
@@ -141,7 +146,7 @@ export default function Composer({
           {steerState.queued.map((queued: QueuedMessage) => (
             <span
               key={queued.id}
-              className="flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-xs dark:bg-amber-900"
+              className="flex items-center gap-1 rounded bg-warning-bg px-2 py-0.5 text-xs bg-warning-bg"
             >
               queued: {queued.text}
               <button
@@ -160,10 +165,10 @@ export default function Composer({
         </div>
       )}
       {pickerOpen && candidates.length > 0 && (
-        <ul aria-label="File picker" className="mb-2 max-h-40 overflow-auto rounded border border-neutral-300 dark:border-neutral-700">
+        <ul aria-label="File picker" className="mb-2 max-h-40 overflow-auto rounded border border-line">
           {rankFiles(candidates, text.slice(text.lastIndexOf("@") + 1)).map((candidate) => (
             <li key={candidate}>
-              <button type="button" className="block w-full px-2 py-1 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={() => chooseFile(candidate)}>
+              <button type="button" className="block w-full px-2 py-1 text-left text-sm hover:bg-surface-2" onClick={() => chooseFile(candidate)}>
                 {candidate}
               </button>
             </li>
@@ -184,10 +189,10 @@ export default function Composer({
             }
           }}
           rows={2}
-          className="flex-1 resize-y rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700 dark:bg-neutral-900"
+          className="flex-1 resize-y rounded border border-line px-3 py-2 border-line bg-surface-1"
           placeholder="Message the agent… (@ to attach a file)"
         />
-        <label className="cursor-pointer rounded border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700">
+        <label className="cursor-pointer rounded border border-line px-3 py-2 text-sm border-line">
           Attach
           <input type="file" multiple className="sr-only" onChange={(e) => addFiles(e.target.files)} />
         </label>
@@ -199,7 +204,7 @@ export default function Composer({
               if (typeof localStorage !== "undefined") localStorage.setItem(STEER_KEY, "queue");
               setSteerState(reduceSteer(steerState, { type: "setMode", mode: "queue" }).state);
             }}
-            className="rounded border border-neutral-300 px-2 py-0.5 text-xs dark:border-neutral-700"
+            className="rounded border border-line px-2 py-0.5 text-xs border-line"
           >
             Queue
           </button>
@@ -210,7 +215,7 @@ export default function Composer({
               if (typeof localStorage !== "undefined") localStorage.setItem(STEER_KEY, "steer");
               setSteerState(reduceSteer(steerState, { type: "setMode", mode: "steer" }).state);
             }}
-            className="rounded border border-neutral-300 px-2 py-0.5 text-xs dark:border-neutral-700"
+            className="rounded border border-line px-2 py-0.5 text-xs border-line"
           >
             Steer
           </button>
@@ -219,22 +224,22 @@ export default function Composer({
           <button
             type="button"
             onClick={onStop}
-            className="rounded bg-red-600 px-4 py-2 text-sm font-semibold text-white"
+            className="rounded bg-danger px-4 py-2 text-sm font-semibold text-on-accent"
           >
             Stop
           </button>
         ) : (
-          <button type="submit" className="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white">
+          <button type="submit" className="rounded bg-info px-4 py-2 text-sm font-semibold text-on-accent">
             Send
           </button>
         )}
       </div>
       {error && (
-        <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+        <p role="alert" className="mt-2 text-sm text-danger">
           {error}
         </p>
       )}
-      <p className="mt-1 text-xs text-neutral-500">
+      <p className="mt-1 text-xs text-muted">
         Enter to send · Shift+Enter for newline · ~{estimateTokens(text)} tokens
       </p>
     </form>

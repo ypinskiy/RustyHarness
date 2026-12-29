@@ -121,6 +121,28 @@ pub fn capture(
     session_id: &str,
     turn: usize,
 ) -> Result<Checkpoint> {
+    capture_with_retention(
+        workspace,
+        checkpoints_root,
+        session_id,
+        turn,
+        MAX_CHECKPOINTS,
+    )
+}
+
+/// Capture with an explicit retention count (0 uses
+/// [`MAX_CHECKPOINTS`]).
+///
+/// # Errors
+///
+/// Returns [`GitError`] on I/O failure.
+pub fn capture_with_retention(
+    workspace: &Path,
+    checkpoints_root: &Path,
+    session_id: &str,
+    turn: usize,
+    retention: usize,
+) -> Result<Checkpoint> {
     let captured_at = Utc::now();
     let id = format!("{turn:04}-{}", captured_at.format("%Y%m%d%H%M%S%3f"));
     let dir = checkpoints_root.join(session_id).join(&id);
@@ -143,7 +165,7 @@ pub fn capture(
             .map_err(|e| GitError::Operation(e.to_string()))?,
     )
     .map_err(|e| GitError::Operation(e.to_string()))?;
-    prune(checkpoints_root, session_id);
+    prune(checkpoints_root, session_id, retention);
     Ok(checkpoint)
 }
 
@@ -274,7 +296,7 @@ fn capture_preimages(workspace: &Path, dir: &Path) -> Result<CheckpointKind> {
     })
 }
 
-fn prune(checkpoints_root: &Path, session_id: &str) {
+fn prune(checkpoints_root: &Path, session_id: &str, retention: usize) {
     let Ok(entries) = std::fs::read_dir(checkpoints_root.join(session_id)) else {
         return;
     };
@@ -286,7 +308,7 @@ fn prune(checkpoints_root: &Path, session_id: &str) {
         })
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, path) in dirs.into_iter().skip(MAX_CHECKPOINTS) {
+    for (_, path) in dirs.into_iter().skip(retention.max(1)) {
         let _ = std::fs::remove_dir_all(path);
     }
 }

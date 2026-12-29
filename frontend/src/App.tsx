@@ -9,7 +9,8 @@ import FileTree from "./components/FileTree";
 import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
 import SettingsView from "./components/SettingsView";
-import { compactNow, forkSession, resumeWarnings, type ResumeWarning } from "./lib/api";
+import { compactNow, forkSession, getSettings, listThemes, resumeWarnings, type ResumeWarning, type SettingsView as AppSettings, type Theme } from "./lib/api";
+import { applyTheme } from "./lib/theme";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
 import Sidebar from "./components/Sidebar";
@@ -67,6 +68,8 @@ export default function App(): React.JSX.Element {
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [resumeAlerts, setResumeAlerts] = useState<ResumeWarning[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [themeCatalog, setThemeCatalog] = useState<Theme[]>([]);
   const [gitState, setGitState] = useState<RepoStatus | null>(null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [diffText, setDiffText] = useState("");
@@ -137,10 +140,19 @@ export default function App(): React.JSX.Element {
       return;
     }
     void (async () => {
-      const [loadedWorkspaces, loadedProviders] = await Promise.all([
+      const [loadedWorkspaces, loadedProviders, loadedSettings, loadedThemes] = await Promise.all([
         refreshWorkspaces(),
         listProviders(),
+        getSettings().catch(() => null),
+        listThemes().then((view) => view.themes).catch(() => []),
       ]);
+      setThemeCatalog(loadedThemes);
+      if (loadedSettings) {
+        setSettings(loadedSettings);
+        const selected = loadedThemes.find((theme) => theme.id === loadedSettings.general.theme) ?? loadedThemes[0];
+        if (selected) applyTheme(selected, loadedSettings.general.theme_mode);
+        if (loadedSettings.general.default_provider) setProviderId(loadedSettings.general.default_provider);
+      }
       setProviders(loadedProviders);
       if (loadedProviders[0]) {
         setProviderId(loadedProviders[0].id);
@@ -346,7 +358,19 @@ export default function App(): React.JSX.Element {
         }
       />
       {showSettings && (
-        <SettingsView onClose={() => setShowSettings(false)} onSaved={() => void listProviders().then(setProviders)} workspaceId={workspaceId} />
+        <SettingsView
+          onClose={() => setShowSettings(false)}
+          onSaved={() => {
+            void listProviders().then(setProviders);
+            void getSettings().then((loaded) => {
+              setSettings(loaded);
+              const selected = themeCatalog.find((theme) => theme.id === loaded.general.theme) ?? themeCatalog[0];
+              if (selected) applyTheme(selected, loaded.general.theme_mode);
+            });
+            void listThemes().then((view) => setThemeCatalog(view.themes));
+          }}
+          workspaceId={workspaceId}
+        />
       )}
       {!showSettings && (
       <div className="flex flex-1 overflow-hidden">
@@ -408,7 +432,7 @@ export default function App(): React.JSX.Element {
           <TodoPanel content={todoContent} />
           <div className="flex-1 overflow-hidden">
             {resumeAlerts.length > 0 && (
-            <div role="alert" className="mx-4 mt-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+            <div role="alert" className="mx-4 mt-2 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
               {resumeAlerts.map((warning, index) => (
                 <p key={index}>
                   {warning.kind === "version_changed" && (
@@ -425,16 +449,17 @@ export default function App(): React.JSX.Element {
               turns={session?.turns ?? []}
               provenance={provenance}
               onFork={(messageId) => void handleFork(messageId)}
+              thinkingCardDefault={settings?.general.thinking_card_default}
             />
           </div>
           {stream.lastError && (
-            <section aria-label="Error" className="border-t border-red-400 bg-red-50 px-4 py-2 dark:bg-red-950">
-              <p className="text-sm text-red-700 dark:text-red-300">{stream.lastError}</p>
+            <section aria-label="Error" className="border-t border-danger bg-danger-bg px-4 py-2 bg-danger-bg">
+              <p className="text-sm text-danger">{stream.lastError}</p>
               {lastSent && (
                 <button
                   type="button"
                   onClick={() => void handleSend(lastSent, [])}
-                  className="mt-1 rounded bg-red-600 px-3 py-1 text-sm font-semibold text-white"
+                  className="mt-1 rounded bg-danger px-3 py-1 text-sm font-semibold text-on-accent"
                 >
                   Retry
                 </button>
@@ -458,6 +483,7 @@ export default function App(): React.JSX.Element {
             }}
           />
           <Composer
+            defaultSteerMode={settings?.general.steer_default}
             running={stream.running}
             onSend={(text, attachments) => void handleSend(text, attachments)}
             onStop={() => void invoke("cancel_run")}
@@ -468,7 +494,7 @@ export default function App(): React.JSX.Element {
               workspaceId ? listFiles(workspaceId, query) : []
             }
           />
-          <footer className="border-t border-neutral-300 px-4 py-1 text-xs text-neutral-500 dark:border-neutral-700">
+          <footer className="border-t border-line px-4 py-1 text-xs text-muted border-line">
             {status}
             {session && ` · ${session.stats.turn_count} turns · ↑ ${session.stats.prompt_tokens} ↓ ${session.stats.completion_tokens} tokens`}
           </footer>

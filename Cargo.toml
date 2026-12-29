@@ -5,6 +5,7 @@ members = [
     "crates/provider",
     "crates/tools",
     "crates/store",
+  "crates/themes",
     "crates/skills",
     "crates/git",
     "crates/extensions",

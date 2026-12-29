@@ -800,6 +800,8 @@ pub struct ProviderInput {
     pub default_model: Option<String>,
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub thinking_style: Option<String>,
 }
 
 #[tauri::command]
@@ -810,6 +812,7 @@ pub fn save_provider(backend: State<'_, Arc<Backend>>, input: ProviderInput) -> 
         existing.base_url = input.base_url;
         existing.default_model = input.default_model;
         existing.headers = input.headers;
+        existing.thinking_style = input.thinking_style;
     } else {
         config.providers.push(store::ProviderConfig {
             id: input.id,
@@ -817,6 +820,7 @@ pub fn save_provider(backend: State<'_, Arc<Backend>>, input: ProviderInput) -> 
             base_url: input.base_url,
             default_model: input.default_model,
             headers: input.headers,
+            thinking_style: input.thinking_style,
             api_key_fallback: None,
         });
     }
@@ -825,6 +829,17 @@ pub fn save_provider(backend: State<'_, Arc<Backend>>, input: ProviderInput) -> 
 
 /// Build a provider client from unsaved form input (Phase 9:
 /// Fetch models / Test connection before saving).
+fn resolve_thinking_style(override_value: Option<&str>, base_url: &str) -> provider::ThinkingStyle {
+    override_value
+        .and_then(|value| {
+            serde_json::from_value::<provider::ThinkingStyle>(serde_json::Value::String(
+                value.to_owned(),
+            ))
+            .ok()
+        })
+        .unwrap_or_else(|| provider::ThinkingStyle::from_base_url(base_url))
+}
+
 fn provider_from_input(
     input: &ProviderInput,
     api_key: Option<String>,
@@ -837,7 +852,7 @@ fn provider_from_input(
         api_key,
         headers: input.headers.clone(),
         default_model: input.default_model.clone(),
-        thinking_style: provider::ThinkingStyle::from_base_url(&base_url),
+        thinking_style: resolve_thinking_style(input.thinking_style.as_deref(), &base_url),
     })
     .map_err(|e| e.to_string())
 }
@@ -903,6 +918,7 @@ pub fn duplicate_provider(
         base_url: source.base_url.clone(),
         default_model: source.default_model.clone(),
         headers: source.headers.clone(),
+        thinking_style: source.thinking_style.clone(),
         api_key_fallback: None,
     });
     store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())?;
@@ -958,7 +974,7 @@ pub async fn list_models(
         ),
         headers: stored.headers,
         default_model: stored.default_model,
-        thinking_style: provider::ThinkingStyle::from_base_url(&base_url),
+        thinking_style: resolve_thinking_style(stored.thinking_style.as_deref(), &base_url),
     })
     .map_err(|e| e.to_string())?;
     let models = provider::ChatProvider::list_models(&client)
@@ -1062,6 +1078,12 @@ pub struct GeneralInput {
     pub secret_detection: bool,
     #[serde(default)]
     pub theme: String,
+    #[serde(default)]
+    pub theme_mode: String,
+    #[serde(default)]
+    pub turn_cap: usize,
+    #[serde(default)]
+    pub verification_tools: Vec<String>,
 }
 
 #[tauri::command]
@@ -1082,8 +1104,16 @@ pub fn set_settings(
     general.output_truncation_cap = general_input.output_truncation_cap;
     general.secret_detection = general_input.secret_detection;
     general.theme = general_input.theme;
+    general.theme_mode = general_input.theme_mode;
+    general.turn_cap = general_input.turn_cap.max(1);
+    general.verification_tools = general_input.verification_tools;
+    let truncation_cap = general.output_truncation_cap;
     config.general = general;
-    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
+    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())?;
+    // Apply truncation immediately to already-loaded tools.
+    backend.tools.lock().unwrap().truncation =
+        crate::tools::truncation_config_from_cap(truncation_cap);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1248,6 +1278,21 @@ pub fn set_extension_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     extensions::set_enabled(&backend.global_dir, &id, enabled).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct ThemesView {
+    pub themes: Vec<themes::Theme>,
+    pub warnings: Vec<String>,
+}
+
+#[tauri::command]
+pub fn list_themes(backend: State<'_, Arc<Backend>>) -> ThemesView {
+    let report = themes::discover(&backend.global_dir);
+    ThemesView {
+        themes: report.themes,
+        warnings: report.warnings,
+    }
 }
 
 #[tauri::command]

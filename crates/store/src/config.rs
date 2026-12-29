@@ -21,6 +21,10 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Thinking dialect override (ADR 0002); None = infer
+    /// from the base URL.
+    #[serde(default)]
+    pub thinking_style: Option<String>,
     /// File fallback for the API key, only set when the OS
     /// keyring is unavailable (ADR 0004). Migrated back to the
     /// keyring on the next successful save.
@@ -28,7 +32,7 @@ pub struct ProviderConfig {
     pub api_key_fallback: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneralSettings {
     #[serde(default)]
     pub default_provider: Option<String>,
@@ -57,9 +61,39 @@ pub struct GeneralSettings {
     /// Run secret detection on outputs (redaction, Phase 8).
     #[serde(default = "default_true")]
     pub secret_detection: bool,
-    /// UI theme: `"system"`, `"light"`, or `"dark"`.
+    /// Theme file id from `<global-dir>/themes/` (PLAN §3.34).
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Theme mode: `"system"`, `"light"`, or `"dark"`.
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    /// Max loop iterations per turn (PLAN §3.19 gate).
+    #[serde(default = "default_turn_cap")]
+    pub turn_cap: usize,
+    /// Tool names whose success counts as verification.
+    #[serde(default)]
+    pub verification_tools: Vec<String>,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            default_provider: None,
+            default_model: None,
+            default_thinking: None,
+            auto_approve_tools: false,
+            context_size_cap: 0,
+            thinking_card_default: default_thinking_card(),
+            steer_default: default_steer(),
+            checkpoint_retention: 0,
+            output_truncation_cap: 0,
+            secret_detection: true,
+            theme: default_theme(),
+            theme_mode: default_theme_mode(),
+            turn_cap: default_turn_cap(),
+            verification_tools: Vec::new(),
+        }
+    }
 }
 
 fn default_thinking_card() -> String {
@@ -71,7 +105,15 @@ fn default_steer() -> String {
 }
 
 fn default_theme() -> String {
+    "default".to_string()
+}
+
+fn default_theme_mode() -> String {
     "system".to_string()
+}
+
+fn default_turn_cap() -> usize {
+    25
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -211,6 +253,9 @@ pub fn load_config(path: &Path) -> Result<AppConfig, StoreError> {
                 detail: e.to_string(),
             })?;
             config.compaction = config.compaction.clamped();
+            if config.general.turn_cap == 0 {
+                config.general.turn_cap = 25;
+            }
             Ok(config)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
@@ -378,6 +423,7 @@ mod tests {
             base_url: Some("http://localhost:1234/v1".into()),
             default_model: Some("qwen".into()),
             headers: BTreeMap::new(),
+            thinking_style: None,
             api_key_fallback: None,
         });
         config.mcp.insert(
@@ -429,6 +475,34 @@ mod tests {
     }
 
     #[test]
+    fn general_settings_round_trip_all_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let config = AppConfig {
+            general: GeneralSettings {
+                default_provider: Some("lmstudio".into()),
+                default_model: Some("qwen".into()),
+                default_thinking: Some("high".into()),
+                auto_approve_tools: true,
+                context_size_cap: 4096,
+                thinking_card_default: "collapsed".into(),
+                steer_default: "steer".into(),
+                checkpoint_retention: 3,
+                output_truncation_cap: 8192,
+                secret_detection: false,
+                theme: "forest".into(),
+                theme_mode: "dark".into(),
+                turn_cap: 12,
+                verification_tools: vec!["cargo_test".into(), "pytest".into()],
+            },
+            ..AppConfig::default()
+        };
+        save_config(&path, &config).unwrap();
+        let loaded = load_config(&path).unwrap();
+        assert_eq!(loaded.general, config.general);
+    }
+
+    #[test]
     fn missing_config_is_defaults() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
@@ -462,6 +536,7 @@ mod tests {
             base_url: None,
             default_model: None,
             headers: BTreeMap::new(),
+            thinking_style: None,
             api_key_fallback: None,
         });
         save_config(&path, &config).unwrap();

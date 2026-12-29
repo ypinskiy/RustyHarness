@@ -650,6 +650,39 @@ was disabled, or was removed, a banner lists the affected tools
 shows what it did then"). History is never rewritten; the run
 continues with current tools.
 
+### 3.34 Themes
+
+The app's visual design is data, not code. A theme is a JSON file
+in `<global-dir>/themes/` (seeded with `default.json` on first
+launch; users may drop in their own), structured like a DESIGN.md
+design system: `name`, `version`, `description`, and token groups
+`colors` (light + dark palettes), `typography`, `spacing`,
+`radius`, and `components`. The backend scans the folder at
+startup (`list_themes`), validates manifests, and reports invalid
+files as warnings. Settings → General populates the theme
+dropdown from that scan; selecting a theme persists
+`general.theme` (theme id) and `general.theme_mode`
+(`system`/`light`/`dark`) to `config.toml`. The frontend applies
+the selected theme by setting CSS custom properties consumed via
+semantic Tailwind tokens (`surface`, `ink`, `muted`, `line`,
+`accent`, status colors), so no component hard-codes palette
+classes. Built-in `default` reproduces the pre-themes design.
+
+### 3.35 Settings completeness (audit)
+
+Every user-facing behaviour that can be configured must be
+editable in Settings and persisted to `config.toml`, read at
+startup — the portability principle: copying the global
+directory moves the whole installation. Audit found
+`auto_approve_tools`, `thinking_card_default`, `steer_default`,
+`checkpoint_retention`, and `output_truncation_cap` stored but
+never honoured, `default_model`/`default_thinking` unexposed,
+and `turn_cap` / `verification_tool_names` missing entirely.
+Phase 12 wires all of them, exposes provider `thinking_style`
+overrides and full model-capability overrides, and adds a
+settings-completeness test asserting every `GeneralSettings`
+field round-trips through `set_settings`.
+
 ### 3.33 Steer mid-run
 
 A **steer toggle** in the composer (default **Queue**) lets the user

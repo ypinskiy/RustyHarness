@@ -21,7 +21,10 @@ const settingsFixture = {
     checkpoint_retention: 0,
     output_truncation_cap: 0,
     secret_detection: true,
-    theme: "system",
+    theme: "default",
+    theme_mode: "system",
+    turn_cap: 25,
+    verification_tools: [],
   },
   diagnostics: { auto_run: true, command: null, timeout_seconds: 120, include_warnings: false },
   compaction: {
@@ -48,6 +51,7 @@ describe("SettingsView", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") return { themes: [{ id: "default", name: "RustyHarness Default", version: "1.0.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} }], warnings: [] };
       if (cmd === "get_settings") return settingsFixture;
       if (cmd === "set_compaction") return { ...settingsFixture.compaction, trigger_percent: 95, keep_last_turns: 1 };
       if (cmd === "fetch_models") {
@@ -119,6 +123,7 @@ describe("Extensions tab", () => {
   it("lists extensions and toggles enablement", async () => {
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") return { themes: [{ id: "default", name: "RustyHarness Default", version: "1.0.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} }], warnings: [] };
       if (cmd === "get_settings") return settingsFixture;
       if (cmd === "list_extensions") {
         return {
@@ -139,6 +144,37 @@ describe("Extensions tab", () => {
     fireEvent2.click(screen2.getByRole("checkbox"));
     await waitFor2(() =>
       expect(invokeMock).toHaveBeenCalledWith("set_extension_enabled", { id: "demo", enabled: false }),
+    );
+  });
+});
+
+describe("General theme selection", () => {
+  it("populates the theme dropdown from the startup scan", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") {
+        return {
+          themes: [
+            { id: "default", name: "RustyHarness Default", version: "1.0.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} },
+            { id: "forest", name: "Forest", version: "2.1.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} },
+          ],
+          warnings: [],
+        };
+      }
+      if (cmd === "get_settings") return settingsFixture;
+      return undefined;
+    });
+    render(<SettingsView onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("LM Studio")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("tab", { name: "General" }));
+    expect(screen.getByRole("option", { name: /Forest \(v2.1.0\)/ })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Theme"), { target: { value: "forest" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save general settings" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_settings",
+        expect.objectContaining({ general: expect.objectContaining({ theme: "forest" }) }),
+      ),
     );
   });
 });

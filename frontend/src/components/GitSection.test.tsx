@@ -43,8 +43,8 @@ describe("DiffView", () => {
     const { container } = render(
       <DiffView path="a.rs" diff={"@@ -1 +1 @@\n-old\n+new\n context"} staged={false} onToggleStaged={vi.fn()} />,
     );
-    expect(container.querySelector(".bg-red-100")).toHaveTextContent("-old");
-    expect(container.querySelector(".bg-green-100")).toHaveTextContent("+new");
+    expect(container.querySelector(".bg-danger-bg")).toHaveTextContent("-old");
+    expect(container.querySelector(".bg-success-bg")).toHaveTextContent("+new");
   });
 
   it("toggles staged mode", () => {

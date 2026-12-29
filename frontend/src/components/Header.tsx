@@ -38,10 +38,10 @@ export default function Header({
   lastCompaction,
 }: HeaderProps) {
   return (
-    <header className="flex items-center gap-3 border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
+    <header className="flex items-center gap-3 border-b border-line px-4 py-2 border-line">
       <h1 className="text-lg font-semibold">RustyHarness</h1>
       {providers.length === 0 ? (
-        <p role="status" className="text-sm text-neutral-500">
+        <p role="status" className="text-sm text-muted">
           No providers — add one in Settings.
         </p>
       ) : (
@@ -51,7 +51,7 @@ export default function Header({
             aria-label="Provider"
             value={providerId}
             onChange={(e) => onProviderChange(e.target.value)}
-            className="rounded border border-neutral-300 px-1 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+            className="rounded border border-line px-1 py-1 border-line bg-surface-1"
           >
             {providers.map((provider) => (
               <option key={provider.id} value={provider.id}>
@@ -67,7 +67,7 @@ export default function Header({
           aria-label="Model"
           value={model}
           onChange={(e) => onModelChange(e.target.value)}
-          className="rounded border border-neutral-300 px-1 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+          className="rounded border border-line px-1 py-1 border-line bg-surface-1"
         >
           {models.map((entry) => (
             <option key={entry.id} value={entry.id}>
@@ -82,7 +82,7 @@ export default function Header({
           aria-label="Thinking level"
           value={thinking}
           onChange={(e) => onThinkingChange(e.target.value)}
-          className="rounded border border-neutral-300 px-1 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+          className="rounded border border-line px-1 py-1 border-line bg-surface-1"
         >
           {THINKING_LEVELS.map((level) => (
             <option key={level} value={level}>
@@ -96,7 +96,7 @@ export default function Header({
           <button
             type="button"
             onClick={onUndo}
-            className="rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700"
+            className="rounded border border-line px-2 py-1 text-sm border-line"
           >
             Undo last turn
           </button>
@@ -106,13 +106,13 @@ export default function Header({
             type="button"
             onClick={onCompact}
             disabled={compactDisabled}
-            className="rounded border border-neutral-300 px-2 py-1 text-sm disabled:opacity-50 dark:border-neutral-700"
+            className="rounded border border-line px-2 py-1 text-sm disabled:opacity-50 border-line"
           >
             Compact now
           </button>
         )}
         {lastCompaction && (
-          <span className="text-xs text-neutral-500" title="Last compaction">
+          <span className="text-xs text-muted" title="Last compaction">
             {lastCompaction}
           </span>
         )}
@@ -120,7 +120,7 @@ export default function Header({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700"
+            className="rounded border border-line px-2 py-1 text-sm border-line"
           >
             Settings
           </button>

@@ -16,9 +16,9 @@ describe("ContextMeter", () => {
     const { rerender } = render(
       <ContextMeter used={96_000} total={128_000} estimated={false} breakdown={breakdown} />,
     );
-    expect(screen.getByRole("button")).toHaveClass("text-amber-600");
+    expect(screen.getByRole("button")).toHaveClass("text-warning");
     rerender(<ContextMeter used={120_000} total={128_000} estimated={false} breakdown={breakdown} />);
-    expect(screen.getByRole("button")).toHaveClass("text-red-600");
+    expect(screen.getByRole("button")).toHaveClass("text-danger");
   });
 
   it("opens the breakdown popover on click", () => {

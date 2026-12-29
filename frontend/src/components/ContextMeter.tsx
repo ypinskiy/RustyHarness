@@ -26,7 +26,7 @@ export default function ContextMeter({
   const format = (n: number): string =>
     n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : `${n}`;
   const color =
-    percent >= 90 ? "text-red-600 dark:text-red-400" : percent >= 75 ? "text-amber-600 dark:text-amber-400" : "";
+    percent >= 90 ? "text-danger" : percent >= 75 ? "text-warning " : "";
   return (
     <div className="relative">
       <button
@@ -43,7 +43,7 @@ export default function ContextMeter({
         <div
           role="dialog"
           aria-label="Context breakdown"
-          className="absolute right-0 top-full z-10 mt-1 w-56 rounded border border-neutral-300 bg-white p-3 text-sm shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+          className="absolute right-0 top-full z-10 mt-1 w-56 rounded border border-line bg-white p-3 text-sm shadow-lg border-line bg-surface-1"
         >
           <p className="mb-2 font-semibold">Context breakdown</p>
           <ul className="space-y-1">

@@ -29,20 +29,20 @@ export default function Sidebar({
   onDeleteSession,
 }: SidebarProps) {
   return (
-    <nav aria-label="Workspaces and sessions" className="flex w-64 shrink-0 flex-col border-r border-neutral-300 dark:border-neutral-700">
-      <div className="flex items-center justify-between border-b border-neutral-300 px-3 py-2 dark:border-neutral-700">
+    <nav aria-label="Workspaces and sessions" className="flex w-64 shrink-0 flex-col border-r border-line">
+      <div className="flex items-center justify-between border-b border-line px-3 py-2 border-line">
         <h2 className="text-sm font-semibold">Workspaces</h2>
         <button
           type="button"
           onClick={onAddWorkspace}
           aria-label="Add workspace"
-          className="rounded border border-neutral-300 px-2 py-0.5 text-sm dark:border-neutral-700"
+          className="rounded border border-line px-2 py-0.5 text-sm border-line"
         >
           +
         </button>
       </div>
       {workspaces.length === 0 && (
-        <p className="px-3 py-2 text-sm text-neutral-500">No workspaces yet — add a folder.</p>
+        <p className="px-3 py-2 text-sm text-muted">No workspaces yet — add a folder.</p>
       )}
       <ul className="max-h-48 overflow-auto">
         {workspaces.map((workspace) => (
@@ -51,8 +51,8 @@ export default function Sidebar({
               type="button"
               aria-current={selectedWorkspaceId === workspace.id ? "true" : undefined}
               onClick={() => onSelectWorkspace(workspace.id)}
-              className={`w-full truncate px-3 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 ${
-                selectedWorkspaceId === workspace.id ? "bg-neutral-200 font-semibold dark:bg-neutral-700" : ""
+              className={`w-full truncate px-3 py-1.5 text-left text-sm hover:bg-surface-2 ${
+                selectedWorkspaceId === workspace.id ? "bg-surface-3 font-semibold bg-surface-3" : ""
               }`}
             >
               {workspace.name}
@@ -60,19 +60,19 @@ export default function Sidebar({
           </li>
         ))}
       </ul>
-      <div className="flex items-center justify-between border-y border-neutral-300 px-3 py-2 dark:border-neutral-700">
+      <div className="flex items-center justify-between border-y border-line px-3 py-2 border-line">
         <h2 className="text-sm font-semibold">Sessions</h2>
         <button
           type="button"
           onClick={onNewSession}
           aria-label="New session"
-          className="rounded border border-neutral-300 px-2 py-0.5 text-sm dark:border-neutral-700"
+          className="rounded border border-line px-2 py-0.5 text-sm border-line"
         >
           +
         </button>
       </div>
       {sessions.length === 0 && (
-        <p className="px-3 py-2 text-sm text-neutral-500">No sessions yet — start one.</p>
+        <p className="px-3 py-2 text-sm text-muted">No sessions yet — start one.</p>
       )}
       <ul className="flex-1 overflow-auto">
         {sessions.map((session) => (
@@ -81,8 +81,8 @@ export default function Sidebar({
               type="button"
               aria-current={selectedSessionId === session.id ? "true" : undefined}
               onClick={() => onSelectSession(session.id)}
-              className={`min-w-0 flex-1 truncate px-3 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 ${
-                selectedSessionId === session.id ? "bg-neutral-200 font-semibold dark:bg-neutral-700" : ""
+              className={`min-w-0 flex-1 truncate px-3 py-1.5 text-left text-sm hover:bg-surface-2 ${
+                selectedSessionId === session.id ? "bg-surface-3 font-semibold bg-surface-3" : ""
               }`}
             >
               {session.title}
@@ -91,7 +91,7 @@ export default function Sidebar({
               type="button"
               aria-label={`Delete session ${session.title}`}
               onClick={() => onDeleteSession(session.id)}
-              className="px-2 text-neutral-400 hover:text-red-600"
+              className="px-2 text-muted hover:text-danger"
             >
               ×
             </button>
@@ -100,7 +100,7 @@ export default function Sidebar({
       </ul>
       {children}
       {stats && (
-        <p className="border-t border-neutral-300 px-3 py-2 text-xs text-neutral-500 dark:border-neutral-700">
+        <p className="border-t border-line px-3 py-2 text-xs text-muted border-line">
           {stats}
         </p>
       )}

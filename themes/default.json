@@ -1,0 +1,62 @@
+{
+  "id": "default",
+  "name": "RustyHarness Default",
+  "version": "1.0.0",
+  "description": "The original RustyHarness design: neutral surfaces, dark ink, green/red/amber/blue status colors. Light and dark palettes.",
+  "colors": {
+    "light": {
+      "surface-1": "#ffffff",
+      "surface-2": "#f5f5f5",
+      "surface-3": "#e5e5e5",
+      "ink": "#171717",
+      "muted": "#737373",
+      "line": "#d4d4d4",
+      "accent": "#171717",
+      "on-accent": "#ffffff",
+      "success": "#15803d",
+      "success-bg": "#dcfce7",
+      "danger": "#dc2626",
+      "danger-bg": "#fef2f2",
+      "warning": "#b45309",
+      "warning-bg": "#fffbeb",
+      "info": "#1d4ed8",
+      "info-bg": "#eff6ff"
+    },
+    "dark": {
+      "surface-1": "#0a0a0a",
+      "surface-2": "#171717",
+      "surface-3": "#262626",
+      "ink": "#fafafa",
+      "muted": "#a3a3a3",
+      "line": "#404040",
+      "accent": "#fafafa",
+      "on-accent": "#171717",
+      "success": "#4ade80",
+      "success-bg": "#052e16",
+      "danger": "#f87171",
+      "danger-bg": "#450a0a",
+      "warning": "#fbbf24",
+      "warning-bg": "#451a03",
+      "info": "#93c5fd",
+      "info-bg": "#172554"
+    }
+  },
+  "typography": {
+    "font-family": "system-ui, -apple-system, 'Segoe UI', sans-serif",
+    "mono-family": "ui-monospace, 'Cascadia Code', Consolas, monospace",
+    "base-size": "14px"
+  },
+  "spacing": {
+    "unit": "4px"
+  },
+  "radius": {
+    "sm": "4px",
+    "md": "8px",
+    "lg": "12px"
+  },
+  "components": {
+    "button": { "radius": "md", "padding": "2px 8px" },
+    "card": { "radius": "md", "border": "line" },
+    "code": { "radius": "md" }
+  }
+}

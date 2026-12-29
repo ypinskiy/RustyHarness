@@ -34,6 +34,8 @@ pub struct ToolState {
     /// Discovery / MCP errors for the Settings warnings.
     pub errors: Vec<String>,
     pub disabled: HashSet<String>,
+    /// Output truncation for tool results (Settings → General).
+    pub truncation: tools::TruncationConfig,
 }
 
 impl ToolState {
@@ -48,10 +50,13 @@ impl ToolState {
         let mut registry = ToolRegistry::new();
         for loaded in &self.folder.loaded {
             if !self.disabled.contains(&loaded.manifest.name) {
-                registry.register(Arc::new(tools::SubprocessTool::new(
-                    loaded.manifest.clone(),
-                    loaded.executable_path.clone(),
-                )));
+                registry.register(Arc::new(
+                    tools::SubprocessTool::new(
+                        loaded.manifest.clone(),
+                        loaded.executable_path.clone(),
+                    )
+                    .with_truncation(self.truncation),
+                ));
             }
         }
         for spec in &self.mcp_tools {
@@ -139,6 +144,17 @@ pub fn builtin_source_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
         .join("builtin-tools")
         .join("dist");
     if dev.is_dir() { Some(dev) } else { None }
+}
+
+/// Build a truncation config from the General output cap (0 =
+/// the crate default).
+#[must_use]
+pub fn truncation_config_from_cap(cap: usize) -> tools::TruncationConfig {
+    let mut config = tools::TruncationConfig::default();
+    if cap > 0 {
+        config.max_bytes = cap;
+    }
+    config
 }
 
 /// Load all tools. Never fails: seeding/discovery/MCP problems

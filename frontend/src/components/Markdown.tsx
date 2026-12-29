@@ -24,7 +24,7 @@ export default function Markdown({ text }: { text: string }) {
         button.type = "button";
         button.textContent = "Copy";
         button.className =
-          "absolute right-2 top-2 rounded border border-neutral-300 bg-white px-2 py-0.5 text-xs dark:border-neutral-700 dark:bg-neutral-900";
+          "absolute right-2 top-2 rounded border border-line bg-white px-2 py-0.5 text-xs border-line bg-surface-1";
         button.addEventListener("click", () => {
           void navigator.clipboard?.writeText(node.textContent ?? "");
           button.textContent = "Copied!";

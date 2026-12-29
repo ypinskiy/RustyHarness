@@ -38,6 +38,41 @@ impl StreamReporter for ChannelReporter {
 }
 
 /// Approver that asks the frontend and waits for the answer.
+/// Approver honoring `general.auto_approve_tools` (PLAN §3.35):
+/// when set, mutating tools run without a prompt; otherwise it
+/// delegates to the frontend approval flow.
+pub struct AutoApproveApprover {
+    backend: Arc<Backend>,
+    channel: Channel<ApprovalPrompt>,
+}
+
+impl AutoApproveApprover {
+    #[must_use]
+    pub fn new(backend: Arc<Backend>, channel: Channel<ApprovalPrompt>) -> Self {
+        Self { backend, channel }
+    }
+}
+
+#[async_trait]
+impl Approver for AutoApproveApprover {
+    async fn approve(&self, request: &ApprovalRequest) -> ApprovalDecision {
+        if self
+            .backend
+            .config
+            .lock()
+            .unwrap()
+            .general
+            .auto_approve_tools
+        {
+            ApprovalDecision::Once
+        } else {
+            FrontendApprover::new(self.backend.clone(), self.channel.clone())
+                .approve(request)
+                .await
+        }
+    }
+}
+
 pub struct FrontendApprover {
     backend: Arc<Backend>,
     channel: Channel<ApprovalPrompt>,
@@ -366,11 +401,23 @@ pub struct CheckpointCapture {
 impl harness_core::hooks::CheckpointHook for CheckpointCapture {
     async fn before_first_mutation(&self, workspace_root: &std::path::Path) {
         let root = self.backend.global_dir.join("checkpoints");
-        if let Err(err) = git::capture(
+        let retention = self
+            .backend
+            .config
+            .lock()
+            .unwrap()
+            .general
+            .checkpoint_retention;
+        if let Err(err) = git::capture_with_retention(
             workspace_root,
             &root,
             &self.session_id.to_string(),
             self.turn,
+            if retention == 0 {
+                git::MAX_CHECKPOINTS
+            } else {
+                retention
+            },
         ) {
             tracing::warn!("checkpoint capture failed: {err}");
         }
@@ -460,7 +507,16 @@ fn build_provider(backend: &Backend, provider_id: &str) -> Option<OpenAiCompatib
         api_key: key,
         headers: stored.headers,
         default_model: stored.default_model,
-        thinking_style: provider::ThinkingStyle::from_base_url(&base_url),
+        thinking_style: stored
+            .thinking_style
+            .as_deref()
+            .and_then(|value| {
+                serde_json::from_value::<provider::ThinkingStyle>(serde_json::Value::String(
+                    value.to_string(),
+                ))
+                .ok()
+            })
+            .unwrap_or_else(|| provider::ThinkingStyle::from_base_url(&base_url)),
     })
     .ok()
 }
@@ -537,16 +593,19 @@ pub async fn run_turn_task(
         input.thinking = parse_thinking(&thinking);
         let outcome = harness_core::run_turn(
             &provider,
-            &harness_core::SessionApprover::new(FrontendApprover::new(
+            &harness_core::SessionApprover::new(AutoApproveApprover::new(
                 backend.clone(),
                 approval_channel.clone(),
             )),
             &registry,
             hooks,
             &{
-                let mut config = harness_core::loop_::LoopConfig::default();
-                config.secret_detection = backend.config.lock().unwrap().general.secret_detection;
-                config
+                let general = backend.config.lock().unwrap().general.clone();
+                harness_core::loop_::LoopConfig {
+                    secret_detection: general.secret_detection,
+                    turn_cap: general.turn_cap.max(1),
+                    verification_tool_names: general.verification_tools.into_iter().collect(),
+                }
             },
             &workspace_root,
             &sources,

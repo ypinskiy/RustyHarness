@@ -18,7 +18,7 @@ export default function AskUserPanel({
   return (
     <section
       aria-label="Agent question"
-      className="border-t border-amber-400 bg-amber-50 px-4 py-3 dark:bg-amber-950"
+      className="border-t border-warning bg-warning-bg px-4 py-3 bg-warning-bg"
     >
       <p className="font-semibold">{prompt.question}</p>
       {prompt.kind === "multiple_choice" && prompt.options.length > 0 ? (
@@ -28,7 +28,7 @@ export default function AskUserPanel({
               key={option}
               type="button"
               onClick={() => onAnswer(prompt.id, option)}
-              className="rounded border border-amber-400 px-3 py-1 text-sm"
+              className="rounded border border-warning px-3 py-1 text-sm"
             >
               {option}
             </button>
@@ -46,10 +46,10 @@ export default function AskUserPanel({
           <input
             name="answer"
             autoFocus
-            className="flex-1 rounded border border-neutral-300 px-3 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+            className="flex-1 rounded border border-line px-3 py-1 border-line bg-surface-1"
             placeholder="Your answer…"
           />
-          <button type="submit" className="rounded bg-blue-600 px-3 py-1 text-sm font-semibold text-white">
+          <button type="submit" className="rounded bg-info px-3 py-1 text-sm font-semibold text-on-accent">
             Answer
           </button>
         </form>
@@ -57,7 +57,7 @@ export default function AskUserPanel({
       <button
         type="button"
         onClick={() => onAnswer(prompt.id, null)}
-        className="mt-2 text-sm text-neutral-500 underline"
+        className="mt-2 text-sm text-muted underline"
       >
         Cancel question
       </button>

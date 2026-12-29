@@ -723,3 +723,37 @@ reference; this file is the execution order.
 - [x] Tool versions recorded; resuming a session warns when a tool's version changed, was disabled, or was removed
 - [x] Steer mid-run via composer toggle (default: queue next message)
 - [x] Undo last turn via checkpoint taken before the first mutation of the turn
+
+## Phase 12 — Themes & settings completeness
+
+> Implementation complete 2026-12-28: themes crate +
+> themes/default.json (DESIGN.md-structured), CSS-token
+> migration, Settings theme dropdown; settings audit
+> wired all stored-but-unhonoured fields and exposed
+> turn_cap / verification_tools / thinking_style / full
+> model overrides. QA bullet (custom theme drop-in +
+> restart persistence) remains manual.
+
+
+- [x] `themes` crate: scan `<global-dir>/themes/*.json`, validate
+      theme manifests (id/name/version + token groups), seed
+      `default.json` on first launch; `list_themes` command.
+- [x] Theme file for the current design in `themes/default.json`,
+      structured on the DESIGN.md model (colors light/dark,
+      typography, spacing, radius, components).
+- [x] Frontend: apply selected theme via CSS custom properties +
+      semantic Tailwind tokens; migrate components off hard-coded
+      neutral/status classes; theme dropdown in Settings → General
+      populated from the startup scan, plus light/dark/system mode.
+- [x] Settings completeness audit: honour `auto_approve_tools`,
+      `thinking_card_default`, `steer_default`,
+      `checkpoint_retention`, `output_truncation_cap`; expose
+      `default_model`/`default_thinking`, new `turn_cap` and
+      `verification_tool_names` settings, provider
+      `thinking_style` override, and full model-capability
+      overrides (context window, output cap, tools, reasoning,
+      vision). Everything persisted to `config.toml` and read at
+      startup; test that every GeneralSettings field round-trips.
+- [ ] **QA:** drop a custom theme file into the folder, restart,
+      switch to it in Settings; change every setting, restart, and
+      confirm values persist.

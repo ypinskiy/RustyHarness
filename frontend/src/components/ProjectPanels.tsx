@@ -7,7 +7,7 @@ export function ProjectSummary({ content }: { content: string | null }) {
   const [open, setOpen] = useState(false);
   if (!content) return null;
   return (
-    <section className="border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
+    <section className="border-b border-line px-4 py-2 border-line">
       <button
         type="button"
         aria-expanded={open}
@@ -33,7 +33,7 @@ export function TodoPanel({ content }: { content: string | null }) {
   if (items.length === 0) return null;
   const done = items.filter((item) => item.done).length;
   return (
-    <section className="border-b border-neutral-300 px-4 py-2 dark:border-neutral-700">
+    <section className="border-b border-line px-4 py-2 border-line">
       <button
         type="button"
         aria-expanded={open}
@@ -41,14 +41,14 @@ export function TodoPanel({ content }: { content: string | null }) {
         className="text-sm font-semibold"
       >
         TODO {open ? "▾" : "▸"}{" "}
-        <span className="font-normal text-neutral-500">
+        <span className="font-normal text-muted">
           {done}/{items.length} done
         </span>
       </button>
       {open && (
         <ul className="mt-1 space-y-0.5 text-sm">
           {items.map((item) => (
-            <li key={item.line} className={item.done ? "text-neutral-500 line-through" : ""}>
+            <li key={item.line} className={item.done ? "text-muted line-through" : ""}>
               <span aria-hidden>{item.done ? "☑" : "☐"}</span> {item.text}
             </li>
           ))}

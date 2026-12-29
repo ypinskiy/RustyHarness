@@ -160,6 +160,9 @@ export interface GeneralSettings {
   output_truncation_cap: number;
   secret_detection: boolean;
   theme: string;
+  theme_mode: string;
+  turn_cap: number;
+  verification_tools: string[];
 }
 
 export interface DiagnosticsSettings {
@@ -220,6 +223,7 @@ export interface ProviderInput {
   base_url: string | null;
   default_model: string | null;
   headers: Record<string, string>;
+  thinking_style?: string | null;
 }
 
 export interface ConnectionTest {
@@ -335,6 +339,23 @@ export async function compactionStatus(): Promise<{ last_error: string | null; f
 
 export async function listModels(providerId: string): Promise<ModelInfo[]> {
   return invoke("list_models", { providerId });
+}
+
+export interface Theme {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  colors: { light: Record<string, string>; dark: Record<string, string> };
+  typography: Record<string, string>;
+  spacing: Record<string, string>;
+  radius: Record<string, string>;
+  components: unknown;
+  builtin?: boolean;
+}
+
+export async function listThemes(): Promise<{ themes: Theme[]; warnings: string[] }> {
+  return invoke("list_themes");
 }
 
 export async function listTools(): Promise<{ tools: ToolView[]; errors: string[] }> {

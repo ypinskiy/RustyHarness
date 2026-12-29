@@ -85,7 +85,7 @@ export default function FileTree({
               type="button"
               aria-expanded={isOpen}
               onClick={() => toggle(entry)}
-              className="block w-full truncate px-2 py-0.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              className="block w-full truncate px-2 py-0.5 text-left text-sm hover:bg-surface-2"
               style={{ paddingLeft: `${depth * 12 + 8}px` }}
             >
               {isOpen ? "▾" : "▸"} {entry.name}
@@ -96,12 +96,12 @@ export default function FileTree({
               style={{ paddingLeft: `${depth * 12 + 20}px` }}
             >
               {edited.has(entry.path) && (
-                <span title="Edited by agent this session" className="mr-1 text-blue-600">
+                <span title="Edited by agent this session" className="mr-1 text-info">
                   ●
                 </span>
               )}
               {modified.has(entry.path) && !edited.has(entry.path) && (
-                <span title="Modified (git)" className="mr-1 text-amber-600">
+                <span title="Modified (git)" className="mr-1 text-warning">
                   ●
                 </span>
               )}
@@ -116,7 +116,7 @@ export default function FileTree({
     });
 
   return (
-    <div className="border-t border-neutral-300 px-2 py-2 dark:border-neutral-700">
+    <div className="border-t border-line px-2 py-2 border-line">
       <h2 className="mb-1 px-1 text-sm font-semibold">Files</h2>
       <ul>{renderEntries(root, 0)}</ul>
     </div>

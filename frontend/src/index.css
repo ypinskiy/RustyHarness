@@ -4,13 +4,50 @@
   color-scheme: light dark;
 }
 
+:root {
+  /* Default theme (light) values; applyTheme() overrides these
+     at runtime from the selected theme file. */
+  --theme-surface-1: #ffffff;
+  --theme-surface-2: #f5f5f5;
+  --theme-surface-3: #e5e5e5;
+  --theme-ink: #171717;
+  --theme-muted: #737373;
+  --theme-line: #d4d4d4;
+  --theme-accent: #171717;
+  --theme-on-accent: #ffffff;
+  --theme-success: #15803d;
+  --theme-success-bg: #dcfce7;
+  --theme-danger: #dc2626;
+  --theme-danger-bg: #fef2f2;
+  --theme-warning: #b45309;
+  --theme-warning-bg: #fffbeb;
+  --theme-info: #1d4ed8;
+  --theme-info-bg: #eff6ff;
+  --theme-font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@theme inline {
+  --color-surface-1: var(--theme-surface-1);
+  --color-surface-2: var(--theme-surface-2);
+  --color-surface-3: var(--theme-surface-3);
+  --color-ink: var(--theme-ink);
+  --color-muted: var(--theme-muted);
+  --color-line: var(--theme-line);
+  --color-accent: var(--theme-accent);
+  --color-on-accent: var(--theme-on-accent);
+  --color-success: var(--theme-success);
+  --color-success-bg: var(--theme-success-bg);
+  --color-danger: var(--theme-danger);
+  --color-danger-bg: var(--theme-danger-bg);
+  --color-warning: var(--theme-warning);
+  --color-warning-bg: var(--theme-warning-bg);
+  --color-info: var(--theme-info);
+  --color-info-bg: var(--theme-info-bg);
+}
+
 body {
   margin: 0;
-  font-family:
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--theme-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);
 }
 
 /* Visible keyboard focus everywhere (Phase 11 a11y pass). */

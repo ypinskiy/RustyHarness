@@ -6,6 +6,7 @@ import {
   fetchModels,
   getSettings,
   listExtensions,
+  listThemes,
   listSkills,
   listMcpServers,
   listTools,
@@ -46,11 +47,14 @@ interface SettingsViewProps {
 
 export default function SettingsView({ onClose, onSaved, workspaceId }: SettingsViewProps) {
   const [settings, setSettingsState] = useState<SettingsView | null>(null);
+  const [themes, setThemes] = useState<import("../lib/api").Theme[]>([]);
+  const [themeWarnings, setThemeWarnings] = useState<string[]>([]);
   const [tab, setTab] = useState<Tab>("providers");
   const [status, setStatus] = useState("");
 
   useEffect(() => {
     void getSettings().then(setSettingsState);
+    void listThemes().then((view) => { setThemes(view.themes); setThemeWarnings(view.warnings); });
   }, []);
 
   if (!settings) return <div className="p-4 text-sm">Loading settings…</div>;
@@ -67,7 +71,7 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
         <button
           type="button"
           onClick={onClose}
-          className="ml-auto rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700"
+          className="ml-auto rounded border border-line px-2 py-1 text-sm border-line"
         >
           Close
         </button>
@@ -92,7 +96,7 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
             aria-selected={tab === id}
             onClick={() => setTab(id)}
             className={`rounded px-3 py-1 text-sm ${
-              tab === id ? "bg-neutral-800 text-white dark:bg-white dark:text-neutral-900" : "border border-neutral-300 dark:border-neutral-700"
+              tab === id ? "bg-accent text-on-accent" : "border border-line"
             }`}
           >
             {label}
@@ -100,7 +104,7 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
         ))}
       </div>
       {status && (
-        <p role="status" className="mb-3 text-sm text-green-700 dark:text-green-400">
+        <p role="status" className="mb-3 text-sm text-success">
           {status}
         </p>
       )}
@@ -118,7 +122,7 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
         <DiagnosticsTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
       )}
       {tab === "general" && (
-        <GeneralTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
+        <GeneralTab settings={settings} themes={themes} themeWarnings={themeWarnings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
       )}
     </div>
   );
@@ -209,7 +213,7 @@ function ProvidersTab({
             key={preset.name}
             type="button"
             onClick={() => startNew(preset)}
-            className="rounded border border-neutral-300 px-2 py-1 text-xs dark:border-neutral-700"
+            className="rounded border border-line px-2 py-1 text-xs border-line"
           >
             + {preset.name}
           </button>
@@ -217,37 +221,37 @@ function ProvidersTab({
         <button
           type="button"
           onClick={() => startNew()}
-          className="rounded border border-neutral-300 px-2 py-1 text-xs dark:border-neutral-700"
+          className="rounded border border-line px-2 py-1 text-xs border-line"
         >
           + Custom
         </button>
       </div>
       <ul>
         {settings.providers.map((provider) => (
-          <li key={provider.id} className="mb-2 flex items-center gap-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+          <li key={provider.id} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
             <div>
               <span className="font-semibold">{provider.name}</span>{" "}
-              <span className="font-mono text-xs text-neutral-500">{provider.base_url}</span>
+              <span className="font-mono text-xs text-muted">{provider.base_url}</span>
               {provider.default_model && (
-                <span className="text-xs text-neutral-500"> · default: {provider.default_model}</span>
+                <span className="text-xs text-muted"> · default: {provider.default_model}</span>
               )}
-              {provider.has_key && <span className="ml-2 rounded bg-green-100 px-1 text-xs dark:bg-green-950">key saved</span>}
+              {provider.has_key && <span className="ml-2 rounded bg-success-bg px-1 text-xs bg-success-bg">key saved</span>}
             </div>
             <div className="ml-auto flex gap-1">
-              <button type="button" onClick={() => startEdit(provider)} className="rounded border px-2 py-0.5 text-xs dark:border-neutral-700">
+              <button type="button" onClick={() => startEdit(provider)} className="rounded border px-2 py-0.5 text-xs border-line">
                 Edit
               </button>
               <button
                 type="button"
                 onClick={() => void duplicateProvider(provider.id).then(() => { refresh(); report("Provider duplicated"); })}
-                className="rounded border px-2 py-0.5 text-xs dark:border-neutral-700"
+                className="rounded border px-2 py-0.5 text-xs border-line"
               >
                 Duplicate
               </button>
               <button
                 type="button"
                 onClick={() => void deleteProvider(provider.id).then(() => { refresh(); report("Provider deleted"); })}
-                className="rounded border px-2 py-0.5 text-xs dark:border-neutral-700"
+                className="rounded border px-2 py-0.5 text-xs border-line"
               >
                 Delete
               </button>
@@ -258,33 +262,45 @@ function ProvidersTab({
       {form.id || editing ? (
         <form
           aria-label="Provider form"
-          className="mt-4 space-y-2 rounded border border-neutral-300 p-3 dark:border-neutral-700"
+          className="mt-4 space-y-2 rounded border border-line p-3 border-line"
           onSubmit={(event) => { event.preventDefault(); void doSave(); }}
         >
           <label className="block text-sm">Name
-            <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
           <label className="block text-sm">ID
-            <input value={form.id} disabled={Boolean(editing)} onChange={(e) => setForm({ ...form, id: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input value={form.id} disabled={Boolean(editing)} onChange={(e) => setForm({ ...form, id: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
           <label className="block text-sm">Base URL
-            <input value={form.base_url ?? ""} onChange={(e) => setForm({ ...form, base_url: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input value={form.base_url ?? ""} onChange={(e) => setForm({ ...form, base_url: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
+          </label>
+          <label className="block text-sm">Thinking dialect (auto from base URL)
+            <select value={form.thinking_style ?? ""} onChange={(e) => setForm({ ...form, thinking_style: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
+              <option value="">(auto)</option>
+              <option value="ollama">Ollama</option>
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="lm-studio">LM Studio</option>
+              <option value="vllm">vLLM</option>
+              <option value="localai">LocalAI</option>
+              <option value="chat-template-kwargs">Chat template kwargs</option>
+            </select>
           </label>
           <label className="block text-sm">API key {editing?.has_key && "(masked — leave blank to keep)"}
-            <input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKeyValue(e.target.value)} placeholder="••••••••" className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKeyValue(e.target.value)} placeholder="••••••••" className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
           <div className="flex gap-2">
-            <button type="button" onClick={() => void doFetchModels()} className="rounded border px-3 py-1 text-sm dark:border-neutral-700">
+            <button type="button" onClick={() => void doFetchModels()} className="rounded border px-3 py-1 text-sm border-line">
               Fetch models
             </button>
-            <button type="button" onClick={() => void doTest()} className="rounded border px-3 py-1 text-sm dark:border-neutral-700">
+            <button type="button" onClick={() => void doTest()} className="rounded border px-3 py-1 text-sm border-line">
               Test connection
             </button>
           </div>
           {testResult && <p role="status" className="text-sm">{testResult}</p>}
           {models.length > 0 && (
             <label className="block text-sm">Fetched models (click to set as default)
-              <select value={selectedModel} onChange={(e) => { setSelectedModel(e.target.value); setForm({ ...form, default_model: e.target.value || null }); }} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+              <select value={selectedModel} onChange={(e) => { setSelectedModel(e.target.value); setForm({ ...form, default_model: e.target.value || null }); }} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
                 <option value="">(none)</option>
                 {models.map((model) => (
                   <option key={model.id} value={model.id}>
@@ -301,16 +317,16 @@ function ProvidersTab({
             <ModelOverrides form={form} models={models} onSaved={report} />
           )}
           <div className="flex gap-2">
-            <button type="submit" className="rounded bg-neutral-800 px-3 py-1 text-sm text-white dark:bg-white dark:text-neutral-900">
+            <button type="submit" className="rounded bg-accent px-3 py-1 text-sm text-on-accent">
               Save provider
             </button>
-            <button type="button" onClick={() => { setForm({ id: "", name: "", base_url: null, default_model: null, headers: {} }); setEditing(null); }} className="rounded border px-3 py-1 text-sm dark:border-neutral-700">
+            <button type="button" onClick={() => { setForm({ id: "", name: "", base_url: null, default_model: null, headers: {} }); setEditing(null); }} className="rounded border px-3 py-1 text-sm border-line">
               Cancel
             </button>
           </div>
         </form>
       ) : (
-        <p className="text-sm text-neutral-500">Pick a preset or add a custom provider to edit one.</p>
+        <p className="text-sm text-muted">Pick a preset or add a custom provider to edit one.</p>
       )}
     </div>
   );
@@ -325,48 +341,87 @@ function ModelOverrides({
   models: ModelInfo[];
   onSaved: (message: string) => void;
 }) {
-  const [reasoning, setReasoning] = useState<Record<string, boolean | null>>({});
+  const [overrides, setOverrides] = useState<Record<string, Partial<import("../lib/api").ModelCapabilityOverrides>>>({});
+  const boolSelect = (
+    modelId: string,
+    field: "supports_tools" | "supports_reasoning" | "supports_vision",
+    label: string,
+  ) => (
+    <label className="text-xs">
+      {label}:
+      <select
+        aria-label={`${modelId} ${field} override`}
+        value={overrides[modelId]?.[field] === undefined ? "" : overrides[modelId]?.[field] ? "yes" : "no"}
+        onChange={(e) =>
+          setOverrides({
+            ...overrides,
+            [modelId]: { ...overrides[modelId], [field]: e.target.value === "" ? null : e.target.value === "yes" },
+          })
+        }
+        className="ml-1 rounded border px-1 border-line bg-surface-1"
+      >
+        <option value="">(probed)</option>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+      </select>
+    </label>
+  );
+  const numberField = (modelId: string, field: "context_window" | "max_output_tokens", label: string) => (
+    <label className="text-xs">
+      {label}:
+      <input
+        type="number"
+        aria-label={`${modelId} ${field} override`}
+        value={overrides[modelId]?.[field] ?? ""}
+        onChange={(e) =>
+          setOverrides({
+            ...overrides,
+            [modelId]: {
+              ...overrides[modelId],
+              [field]: e.target.value === "" ? null : Number(e.target.value),
+            },
+          })
+        }
+        className="ml-1 w-24 rounded border px-1 border-line bg-surface-1"
+      />
+    </label>
+  );
   return (
-    <div className="rounded bg-neutral-100 p-2 dark:bg-neutral-900">
+    <div className="rounded bg-surface-2 p-2">
       <h3 className="text-sm font-semibold">Capability overrides (win over probed values)</h3>
       {models.map((model) => (
-        <div key={model.id} className="mt-1 flex items-center gap-2 text-sm">
+        <div key={model.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
           <span className="font-mono">{model.id}</span>
-          <span className="text-xs text-neutral-500">
+          <span className="text-xs text-muted">
             {model.capabilities.supports_reasoning === null
-              ? "reasoning: unknown → no thinking sent"
+              ? "reasoning: unknown \u2192 no thinking sent"
               : model.capabilities.supports_reasoning
                 ? "reasoning: yes"
                 : "reasoning: no"}
           </span>
-          <label className="ml-auto text-xs">
-            Override reasoning:
-            <select
-              aria-label={`${model.id} reasoning override`}
-              value={reasoning[model.id] === undefined ? "" : reasoning[model.id] ? "yes" : "no"}
-              onChange={(e) => setReasoning({ ...reasoning, [model.id]: e.target.value === "" ? null : e.target.value === "yes" })}
-              className="ml-1 rounded border px-1 dark:border-neutral-700 dark:bg-neutral-900"
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            {numberField(model.id, "context_window", "Context")}
+            {numberField(model.id, "max_output_tokens", "Max output")}
+            {boolSelect(model.id, "supports_tools", "Tools")}
+            {boolSelect(model.id, "supports_reasoning", "Reasoning")}
+            {boolSelect(model.id, "supports_vision", "Vision")}
+            <button
+              type="button"
+              onClick={() =>
+                void saveModelOverride(`${form.id}:${model.id}`, {
+                  context_window: null,
+                  max_output_tokens: null,
+                  supports_tools: null,
+                  supports_reasoning: null,
+                  supports_vision: null,
+                  ...overrides[model.id],
+                }).then(() => onSaved(`Override saved for ${model.id}`))
+              }
+              className="rounded border px-2 py-0.5 text-xs border-line"
             >
-              <option value="">(probed)</option>
-              <option value="yes">Yes</option>
-              <option value="no">No</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            onClick={() =>
-              void saveModelOverride(`${form.id}:${model.id}`, {
-                context_window: null,
-                max_output_tokens: null,
-                supports_tools: null,
-                supports_reasoning: reasoning[model.id] ?? null,
-                supports_vision: null,
-              }).then(() => onSaved(`Override saved for ${model.id}`))
-            }
-            className="rounded border px-2 py-0.5 text-xs dark:border-neutral-700"
-          >
-            Save override
-          </button>
+              Save override
+            </button>
+          </span>
         </div>
       ))}
     </div>
@@ -381,23 +436,23 @@ function ToolsTab() {
   }, []);
   return (
     <div>
-      <p role="alert" className="mb-3 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+      <p role="alert" className="mb-3 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
         Adding, editing, or removing tool folders requires a restart. Enable/disable takes effect immediately.
       </p>
-      <button type="button" onClick={() => void openToolsFolder()} className="mb-3 rounded border px-3 py-1 text-sm dark:border-neutral-700">
+      <button type="button" onClick={() => void openToolsFolder()} className="mb-3 rounded border px-3 py-1 text-sm border-line">
         Open tools folder
       </button>
       {errors.map((error) => (
-        <p key={error} role="alert" className="mb-2 text-sm text-red-600">{error}</p>
+        <p key={error} role="alert" className="mb-2 text-sm text-danger">{error}</p>
       ))}
       <ul>
         {tools.map((tool) => (
-          <li key={tool.name} className="mb-2 flex items-center gap-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+          <li key={tool.name} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
             <div>
               <span className="font-semibold">{tool.name}</span>{" "}
-              <span className="text-xs text-neutral-500">v{tool.version}</span>
-              {tool.builtin && <span className="ml-2 rounded bg-blue-100 px-1 text-xs dark:bg-blue-950">builtin</span>}
-              <div className="text-xs text-neutral-500">{tool.description}</div>
+              <span className="text-xs text-muted">v{tool.version}</span>
+              {tool.builtin && <span className="ml-2 rounded bg-info-bg px-1 text-xs bg-info-bg">builtin</span>}
+              <div className="text-xs text-muted">{tool.description}</div>
             </div>
             <label className="ml-auto flex items-center gap-1 text-sm">
               <input
@@ -411,7 +466,7 @@ function ToolsTab() {
               <button
                 type="button"
                 onClick={() => void restoreBuiltinTool(tool.name).then(() => void listTools().then((view) => setTools(view.tools)))}
-                className="rounded border px-2 py-0.5 text-xs dark:border-neutral-700"
+                className="rounded border px-2 py-0.5 text-xs border-line"
               >
                 Restore built-in
               </button>
@@ -449,7 +504,7 @@ function CompactionTab({
         max={max}
         value={String(form[key])}
         onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
-        className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+        className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1"
       />
     </label>
   );
@@ -469,10 +524,10 @@ function CompactionTab({
       {!form.use_active_model && (
         <>
           <label className="block text-sm">Compaction provider ID
-            <input value={form.compaction_provider_id ?? ""} onChange={(e) => setForm({ ...form, compaction_provider_id: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input value={form.compaction_provider_id ?? ""} onChange={(e) => setForm({ ...form, compaction_provider_id: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
           <label className="block text-sm">Compaction model
-            <input value={form.compaction_model ?? ""} onChange={(e) => setForm({ ...form, compaction_model: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input value={form.compaction_model ?? ""} onChange={(e) => setForm({ ...form, compaction_model: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
         </>
       )}
@@ -484,7 +539,7 @@ function CompactionTab({
         {toggle("Errors", "preserve_errors")}
         {toggle("Pending tool results", "preserve_pending_tool_results")}
       </fieldset>
-      <button type="button" onClick={() => void save()} className="rounded bg-neutral-800 px-3 py-1 text-sm text-white dark:bg-white dark:text-neutral-900">
+      <button type="button" onClick={() => void save()} className="rounded bg-accent px-3 py-1 text-sm text-on-accent">
         Save compaction settings
       </button>
     </div>
@@ -521,18 +576,18 @@ function McpTab() {
 
   return (
     <div>
-      <p role="alert" className="mb-3 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+      <p role="alert" className="mb-3 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
         MCP servers connect at launch — add, edit, or remove servers, then restart the app.
       </p>
       <ul>
         {servers.map((server) => (
-          <li key={server.id} className="mb-2 flex items-center gap-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+          <li key={server.id} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
             <div>
               <span className="font-semibold">{server.id}</span>{" "}
-              <span className="text-xs text-neutral-500">
+              <span className="text-xs text-muted">
                 {server.config.transport} · {server.config.transport === "stdio" ? server.config.command : server.config.url}
               </span>
-              <span className={`ml-2 rounded px-1 text-xs ${server.healthy ? "bg-green-100 dark:bg-green-950" : "bg-red-100 dark:bg-red-950"}`}>
+              <span className={`ml-2 rounded px-1 text-xs ${server.healthy ? "bg-success-bg" : "bg-danger-bg"}`}>
                 {server.healthy ? "healthy" : "unhealthy"}
               </span>
             </div>
@@ -545,19 +600,19 @@ function McpTab() {
                 />
                 Enabled
               </label>
-              <button type="button" onClick={() => void deleteMcpServer(server.id).then(reload)} className="rounded border px-2 py-0.5 text-xs dark:border-neutral-700">
+              <button type="button" onClick={() => void deleteMcpServer(server.id).then(reload)} className="rounded border px-2 py-0.5 text-xs border-line">
                 Delete
               </button>
             </div>
           </li>
         ))}
       </ul>
-      <form aria-label="MCP server form" className="mt-4 space-y-2 rounded border border-neutral-300 p-3 dark:border-neutral-700" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <form aria-label="MCP server form" className="mt-4 space-y-2 rounded border border-line p-3 border-line" onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <label className="block text-sm">Server ID
-          <input value={id} onChange={(e) => setId(e.target.value)} required className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+          <input value={id} onChange={(e) => setId(e.target.value)} required className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
         </label>
         <label className="block text-sm">Transport
-          <select value={transport} onChange={(e) => setTransport(e.target.value as "stdio" | "http")} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+          <select value={transport} onChange={(e) => setTransport(e.target.value as "stdio" | "http")} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
             <option value="stdio">stdio (subprocess)</option>
             <option value="http">Streamable HTTP</option>
           </select>
@@ -565,18 +620,18 @@ function McpTab() {
         {transport === "stdio" ? (
           <>
             <label className="block text-sm">Command
-              <input value={command} onChange={(e) => setCommand(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+              <input value={command} onChange={(e) => setCommand(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
             </label>
             <label className="block text-sm">Args (space-separated)
-              <input value={args} onChange={(e) => setArgs(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+              <input value={args} onChange={(e) => setArgs(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
             </label>
           </>
         ) : (
           <label className="block text-sm">URL
-            <input value={url} onChange={(e) => setUrl(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+            <input value={url} onChange={(e) => setUrl(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
         )}
-        <button type="submit" className="rounded bg-neutral-800 px-3 py-1 text-sm text-white dark:bg-white dark:text-neutral-900">
+        <button type="submit" className="rounded bg-accent px-3 py-1 text-sm text-on-accent">
           Add server
         </button>
       </form>
@@ -590,24 +645,24 @@ function ExtensionsTab() {
   useEffect(reload, []);
   return (
     <div>
-      <p className="mb-3 text-sm text-neutral-500">
+      <p className="mb-3 text-sm text-muted">
         Global, declarative only — extensions contribute skills, context files, and tool definitions.
         They never execute code. Enable/disable applies to new turns immediately.
       </p>
       {view.warnings.map((warning) => (
-        <p key={warning} role="alert" className="mb-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+        <p key={warning} role="alert" className="mb-2 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
           {warning}
         </p>
       ))}
-      {view.extensions.length === 0 && <p className="text-sm text-neutral-500">No extensions installed.</p>}
+      {view.extensions.length === 0 && <p className="text-sm text-muted">No extensions installed.</p>}
       <ul>
         {view.extensions.map((extension) => (
-          <li key={extension.id} className="mb-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+          <li key={extension.id} className="mb-2 rounded border border-line px-3 py-2 border-line">
             <div className="flex items-center gap-2">
               <div>
                 <span className="font-semibold">{extension.name}</span>{" "}
-                <span className="font-mono text-xs text-neutral-500">v{extension.version}</span>
-                <div className="text-xs text-neutral-500">{extension.description}</div>
+                <span className="font-mono text-xs text-muted">v{extension.version}</span>
+                <div className="text-xs text-muted">{extension.description}</div>
               </div>
               <label className="ml-auto flex items-center gap-1 text-sm">
                 <input
@@ -619,7 +674,7 @@ function ExtensionsTab() {
               </label>
             </div>
             {extension.tool_definitions.length > 0 && (
-              <p className="mt-1 text-xs text-neutral-500">
+              <p className="mt-1 text-xs text-muted">
                 Tool definitions (not executable): {extension.tool_definitions.map((tool) => tool.name).join(", ")}
               </p>
             )}
@@ -639,22 +694,22 @@ function SkillsTab({ workspaceId }: { workspaceId?: string | null }) {
       .then(setSkills)
       .catch((err) => setError(String(err)));
   }, [workspaceId]);
-  if (!workspaceId) return <p className="text-sm text-neutral-500">Select a workspace to see its skills.</p>;
-  if (error) return <p role="alert" className="text-sm text-red-600">{error}</p>;
+  if (!workspaceId) return <p className="text-sm text-muted">Select a workspace to see its skills.</p>;
+  if (error) return <p role="alert" className="text-sm text-danger">{error}</p>;
   return (
     <div>
-      <p className="mb-3 text-sm text-neutral-500">
+      <p className="mb-3 text-sm text-muted">
         Skills merge from global, project, and extension folders (project wins).
         Disabling takes effect on the next turn.
       </p>
-      {skills.length === 0 && <p className="text-sm text-neutral-500">No skills found.</p>}
+      {skills.length === 0 && <p className="text-sm text-muted">No skills found.</p>}
       <ul>
         {skills.map((skill) => (
-          <li key={skill.name} className="mb-2 flex items-center gap-2 rounded border border-neutral-300 px-3 py-2 dark:border-neutral-700">
+          <li key={skill.name} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
             <div>
               <span className="font-semibold">{skill.name}</span>{" "}
-              <span className="text-xs text-neutral-500">{skill.activation} · {skill.source || "disabled"}</span>
-              {skill.description && <div className="text-xs text-neutral-500">{skill.description}</div>}
+              <span className="text-xs text-muted">{skill.activation} · {skill.source || "disabled"}</span>
+              {skill.description && <div className="text-xs text-muted">{skill.description}</div>}
             </div>
             <label className="ml-auto flex items-center gap-1 text-sm">
               <input
@@ -689,10 +744,10 @@ function DiagnosticsTab({
         Auto-run diagnostics after edits
       </label>
       <label className="block text-sm">Check command override (blank = auto-detect)
-        <input value={form.command ?? ""} onChange={(e) => setForm({ ...form, command: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+        <input value={form.command ?? ""} onChange={(e) => setForm({ ...form, command: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
       </label>
       <label className="block text-sm">Timeout (seconds)
-        <input type="number" min={1} value={form.timeout_seconds} onChange={(e) => setForm({ ...form, timeout_seconds: Number(e.target.value) })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+        <input type="number" min={1} value={form.timeout_seconds} onChange={(e) => setForm({ ...form, timeout_seconds: Number(e.target.value) })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
       </label>
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={form.include_warnings} onChange={(e) => setForm({ ...form, include_warnings: e.target.checked })} />
@@ -701,7 +756,7 @@ function DiagnosticsTab({
       <button
         type="button"
         onClick={() => void setDiagnostics(form).then(() => { refresh(); report("Diagnostics settings saved"); })}
-        className="rounded bg-neutral-800 px-3 py-1 text-sm text-white dark:bg-white dark:text-neutral-900"
+        className="rounded bg-accent px-3 py-1 text-sm text-on-accent"
       >
         Save diagnostics settings
       </button>
@@ -711,10 +766,14 @@ function DiagnosticsTab({
 
 function GeneralTab({
   settings,
+  themes,
+  themeWarnings,
   refresh,
   report,
 }: {
   settings: SettingsView;
+  themes: import("../lib/api").Theme[];
+  themeWarnings: string[];
   refresh: () => void;
   report: (message: string) => void;
 }) {
@@ -726,44 +785,62 @@ function GeneralTab({
       {label}
     </label>
   );
-  const select = (label: string, key: "thinking_card_default" | "steer_default" | "theme", options: [string, string][]) => (
+  const select = (label: string, key: "thinking_card_default" | "steer_default" | "theme_mode" | "default_thinking", options: [string, string][]) => (
     <label className="block text-sm">
       {label}
-      <select value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+      <select value={form[key] ?? ""} onChange={(e) => setForm({ ...form, [key]: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
         {options.map(([value, text]) => (
           <option key={value} value={value}>{text}</option>
         ))}
       </select>
     </label>
   );
-  const numberField = (label: string, key: "context_size_cap" | "checkpoint_retention" | "output_truncation_cap") => (
+  const numberField = (label: string, key: "context_size_cap" | "checkpoint_retention" | "output_truncation_cap" | "turn_cap") => (
     <label className="block text-sm">
       {label}
-      <input type="number" min={0} value={form[key]} onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+      <input type="number" min={0} value={form[key]} onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
     </label>
   );
   return (
     <div className="space-y-3">
       <label className="block text-sm">Default provider
-        <select value={form.default_provider ?? ""} onChange={(e) => setForm({ ...form, default_provider: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+        <select value={form.default_provider ?? ""} onChange={(e) => setForm({ ...form, default_provider: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
           <option value="">(none)</option>
           {settings.providers.map((provider) => (
             <option key={provider.id} value={provider.id}>{provider.name}</option>
           ))}
         </select>
       </label>
+      <label className="block text-sm">Default model (id)
+        <input value={form.default_model ?? ""} onChange={(e) => setForm({ ...form, default_model: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+      </label>
+      {select("Default thinking", "default_thinking", [["", "(none)"], ["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["max", "Max"]])}
       {toggle("Auto-approve tools", "auto_approve_tools")}
+      {numberField("Turn cap (loop iterations)", "turn_cap")}
+      <label className="block text-sm">Verification tools (comma-separated)
+        <input value={form.verification_tools.join(", ")} onChange={(e) => setForm({ ...form, verification_tools: e.target.value.split(",").map((entry) => entry.trim()).filter(Boolean) })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+      </label>
+      <label className="block text-sm">Theme
+        <select value={form.theme} onChange={(e) => setForm({ ...form, theme: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+          {themes.map((theme) => (
+            <option key={theme.id} value={theme.id}>{theme.name} (v{theme.version})</option>
+          ))}
+        </select>
+      </label>
+      {themeWarnings.map((warning) => (
+        <p key={warning} role="alert" className="text-sm text-danger">{warning}</p>
+      ))}
+      {select("Theme mode", "theme_mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}
       {numberField("Context size cap (0 = uncapped)", "context_size_cap")}
       {select("Thinking-card default", "thinking_card_default", [["expanded", "Expanded"], ["collapsed", "Collapsed"]])}
       {select("Steer default", "steer_default", [["queue", "Queue"], ["steer", "Steer"]])}
       {numberField("Checkpoint retention (0 = default)", "checkpoint_retention")}
       {numberField("Output truncation cap, bytes (0 = uncapped)", "output_truncation_cap")}
       {toggle("Secret detection (redact)", "secret_detection")}
-      {select("Theme", "theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}
       <button
         type="button"
         onClick={() => void setSettings(form).then(() => { refresh(); report("General settings saved"); })}
-        className="rounded bg-neutral-800 px-3 py-1 text-sm text-white dark:bg-white dark:text-neutral-900"
+        className="rounded bg-accent px-3 py-1 text-sm text-on-accent"
       >
         Save general settings
       </button>

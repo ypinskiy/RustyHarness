@@ -25,6 +25,7 @@ use crate::state::Backend;
 /// Panics if the Tauri application fails to start or exits with an
 /// error (`.expect` on the run result).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[allow(clippy::too_many_lines)]
 pub fn run() {
     if let Ok(global) = GlobalPaths::resolve() {
         if let Err(err) = init_logging(global.root()) {
@@ -39,17 +40,26 @@ pub fn run() {
         .setup(|app| {
             let backend =
                 Arc::new(Backend::init().map_err(|e| -> Box<dyn std::error::Error> { e })?);
+            let _ = themes::seed_default(&backend.global_dir);
             let global_dir = backend.global_dir.clone();
             let resource_dir = app.path().resource_dir().ok();
             let config_text = std::fs::read_to_string(global_dir.join("config.toml")).ok();
             let backend_for_tools = backend.clone();
             tauri::async_runtime::spawn(async move {
-                let loaded = crate::tools::load(
+                let mut loaded = crate::tools::load(
                     &global_dir,
                     resource_dir.as_deref(),
                     config_text.as_deref(),
                 )
                 .await;
+                loaded.truncation = crate::tools::truncation_config_from_cap(
+                    backend_for_tools
+                        .config
+                        .lock()
+                        .unwrap()
+                        .general
+                        .output_truncation_cap,
+                );
                 *backend_for_tools.tools.lock().unwrap() = loaded;
             });
             if let Some(last) = backend.workspaces.lock().unwrap().last_opened().cloned() {
@@ -110,6 +120,7 @@ pub fn run() {
             commands::list_extensions,
             commands::set_extension_enabled,
             commands::resume_warnings,
+            commands::list_themes,
             commands::list_tree,
             commands::git_status,
             commands::git_diff,

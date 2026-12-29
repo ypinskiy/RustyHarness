@@ -21,12 +21,12 @@ export default function Elapsed({
   }, [durationMs, startedAt]);
 
   if (durationMs != null) {
-    return <span className="block text-xs text-neutral-500">Took {formatElapsed(durationMs)}</span>;
+    return <span className="block text-xs text-muted">Took {formatElapsed(durationMs)}</span>;
   }
   if (!startedAt) return null;
   const elapsed = Math.max(0, now - Date.parse(startedAt));
   return (
-    <span className="block text-xs text-neutral-500">
+    <span className="block text-xs text-muted">
       {liveLabel ? `${liveLabel} ${formatElapsed(elapsed)}` : formatElapsed(elapsed)}
     </span>
   );

@@ -29,13 +29,13 @@ function statusIcon(status: string): string {
   }
 }
 
-function ThinkingCard({ block }: { block: Extract<Block, { type: "thinking" }> }) {
+function ThinkingCard({ block, defaultExpanded }: { block: Extract<Block, { type: "thinking" }>; defaultExpanded?: boolean }) {
   const streaming = block.duration_ms == null;
-  const [open, setOpen] = useState(!streaming ? !block.collapsed : true);
+  const [open, setOpen] = useState(!streaming ? (defaultExpanded ?? !block.collapsed) : true);
   const [userChoice, setUserChoice] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!streaming && userChoice === null) setOpen(!block.collapsed);
-  }, [streaming, block.collapsed, userChoice]);
+    if (!streaming && userChoice === null) setOpen(defaultExpanded ?? !block.collapsed);
+  }, [streaming, block.collapsed, userChoice, defaultExpanded]);
   return (
     <details
       open={open}
@@ -43,9 +43,9 @@ function ThinkingCard({ block }: { block: Extract<Block, { type: "thinking" }> }
         setUserChoice((e.target as HTMLDetailsElement).open);
         setOpen((e.target as HTMLDetailsElement).open);
       }}
-      className="rounded border border-dashed border-neutral-400 bg-neutral-50 px-3 py-1 dark:bg-neutral-900"
+      className="rounded border border-dashed border-line bg-surface-2 px-3 py-1 bg-surface-1"
     >
-      <summary aria-label="Toggle thinking section" className="cursor-pointer text-sm italic text-neutral-600 dark:text-neutral-400">
+      <summary aria-label="Toggle thinking section" className="cursor-pointer text-sm italic text-muted">
         {streaming ? "Thinking…" : "Thinking"}
         <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} liveLabel="Thinking…" />
       </summary>
@@ -79,8 +79,8 @@ function ToolCard({
       }}
       className={`rounded border px-3 py-1 ${
         block.redacted
-          ? "border-red-500 bg-red-50 dark:bg-red-950"
-          : "border-neutral-300 dark:border-neutral-700"
+          ? "border-danger bg-danger-bg"
+          : "border-line"
       }`}
     >
       <summary aria-label={`Toggle tool call ${block.tool}`} className="cursor-pointer font-mono text-sm">
@@ -88,13 +88,13 @@ function ToolCard({
         {summary ? ` ${summary}` : ""}
         {block.tool_version ? ` · v${block.tool_version}` : ""}
         {builtin === true && (
-          <span className="ml-2 rounded bg-neutral-200 px-1 text-xs dark:bg-neutral-700">built-in</span>
+          <span className="ml-2 rounded bg-surface-3 px-1 text-xs bg-surface-3">built-in</span>
         )}
         {builtin === false && (
-          <span className="ml-2 rounded bg-neutral-200 px-1 text-xs dark:bg-neutral-700">custom</span>
+          <span className="ml-2 rounded bg-surface-3 px-1 text-xs bg-surface-3">custom</span>
         )}
         {block.redacted && (
-          <span className="ml-2 rounded bg-red-600 px-1 text-xs text-white">
+          <span className="ml-2 rounded bg-danger px-1 text-xs text-on-accent">
             Possible secret detected — redacted
           </span>
         )}
@@ -127,15 +127,15 @@ function renderBlock(
         <p
           className={`rounded border px-3 py-1 text-sm ${
             block.redacted
-              ? "border-red-500 bg-red-50 dark:bg-red-950"
+              ? "border-danger bg-danger-bg"
               : block.is_error
-                ? "border-red-300 text-red-600 dark:text-red-400"
-                : "border-neutral-300 dark:border-neutral-700"
+                ? "border-danger text-danger"
+                : "border-line"
           }`}
         >
           <strong>tool result ({block.tool}):</strong> {block.content}
           {block.redacted && (
-            <span className="ml-2 rounded bg-red-600 px-1 text-xs text-white">
+            <span className="ml-2 rounded bg-danger px-1 text-xs text-on-accent">
               Possible secret detected — redacted
             </span>
           )}
@@ -143,12 +143,12 @@ function renderBlock(
       );
     case "compaction":
       return (
-        <details className="rounded border border-neutral-300 px-3 py-1 dark:border-neutral-700">
+        <details className="rounded border border-line px-3 py-1 border-line">
           <summary aria-label="Toggle compaction summary" className="cursor-pointer text-sm">
             Compaction — {block.compacted_turn_count} turns archived, {block.kept_turn_count} kept
             {block.duration_ms != null && ` · ${formatElapsed(block.duration_ms)}`}
           </summary>
-          <p className="mt-1 text-xs text-neutral-500">
+          <p className="mt-1 text-xs text-muted">
             {block.tokens_before} → {block.tokens_after} tokens (est.) · model {block.model}
           </p>
           <p className="mt-2 whitespace-pre-wrap text-sm">{block.text}</p>
@@ -160,15 +160,15 @@ function renderBlock(
 
 function TurnFooter({ turn }: { turn: TurnRecord }) {
   return (
-    <p className="text-xs text-neutral-500">
+    <p className="text-xs text-muted">
       ↑ {(turn.prompt_tokens / 1000).toFixed(1)}k · ↓ {(turn.completion_tokens / 1000).toFixed(1)}k ·{" "}
       {(turn.total_tokens / 1000).toFixed(1)}k total{turn.estimated ? " (est.)" : ""} · {turn.model} · Took{" "}
       {formatElapsed(turn.active_ms)}
       {turn.mutations > 0 &&
         (turn.verified ? (
-          <span className="ml-2 rounded bg-green-100 px-1 text-green-800 dark:bg-green-950">verified</span>
+          <span className="ml-2 rounded bg-success-bg px-1 text-success bg-success-bg">verified</span>
         ) : (
-          <span className="ml-2 rounded bg-amber-100 px-1 text-amber-800 dark:bg-amber-950">
+          <span className="ml-2 rounded bg-warning-bg px-1 text-warning bg-warning-bg">
             Tests not confirmed
           </span>
         ))}
@@ -183,15 +183,17 @@ export default function ChatPane({
   turns = [],
   provenance = {},
   onFork,
+  thinkingCardDefault = "expanded",
 }: {
   messages: Message[];
   turns?: TurnRecord[];
   provenance?: Record<string, boolean | null>;
   onFork?: (messageId: string) => void;
+  thinkingCardDefault?: string;
 }) {
   if (messages.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-neutral-500">
+      <div className="flex h-full items-center justify-center text-muted">
         <p>Send a message to start a session.</p>
       </div>
     );
@@ -215,15 +217,15 @@ export default function ChatPane({
               data-role={message.role}
               {...(message.role === "system" && {
                 "aria-label": "Diagnostics",
-                className: "rounded border border-red-300 bg-red-50 px-3 py-2 dark:bg-red-950",
+                className: "rounded border border-danger bg-danger-bg px-3 py-2 bg-danger-bg",
               })}
               className={
                 message.role === "user"
-                  ? "ml-auto max-w-[80%] rounded-lg bg-neutral-200 px-3 py-2 dark:bg-neutral-800"
+                  ? "ml-auto max-w-[80%] rounded-lg bg-surface-3 px-3 py-2 bg-surface-3"
                   : ""
               }
             >
-              <h3 className="mb-1 flex items-center text-xs font-semibold uppercase text-neutral-500">
+              <h3 className="mb-1 flex items-center text-xs font-semibold uppercase text-muted">
                 {message.role}
                 {message.steered && " · steered"}
                 {message.role === "user" && onFork && (
@@ -231,7 +233,7 @@ export default function ChatPane({
                     type="button"
                     aria-label={`Fork session at this message`}
                     onClick={() => onFork(message.id)}
-                    className="ml-auto rounded border border-neutral-400 px-1 py-0.5 text-[10px] normal-case dark:border-neutral-600"
+                    className="ml-auto rounded border border-line px-1 py-0.5 text-[10px] normal-case border-line"
                   >
                     Fork
                   </button>
@@ -239,7 +241,13 @@ export default function ChatPane({
               </h3>
               <div className="space-y-2">
                 {message.blocks.map((block, blockIndex) => (
-                  <div key={blockIndex}>{renderBlock(block, provenance)}</div>
+                  <div key={blockIndex}>
+                    {block.type === "thinking" ? (
+                      <ThinkingCard block={block} defaultExpanded={thinkingCardDefault === "expanded"} />
+                    ) : (
+                      renderBlock(block, provenance)
+                    )}
+                  </div>
                 ))}
               </div>
             </section>

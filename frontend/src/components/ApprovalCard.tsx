@@ -28,7 +28,7 @@ export default function ApprovalCard({
   return (
     <section
       aria-label="Approval needed"
-      className="border-t border-amber-400 bg-amber-50 px-4 py-3 dark:bg-amber-950"
+      className="border-t border-warning bg-warning-bg px-4 py-3 bg-warning-bg"
     >
       <details open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
         <summary aria-label="Toggle approval details" className="cursor-pointer">
@@ -41,21 +41,21 @@ export default function ApprovalCard({
         <button
           type="button"
           onClick={() => onAnswer(prompt.id, "once")}
-          className="rounded bg-blue-600 px-3 py-1 text-sm font-semibold text-white"
+          className="rounded bg-info px-3 py-1 text-sm font-semibold text-on-accent"
         >
           Allow once
         </button>
         <button
           type="button"
           onClick={() => onAnswer(prompt.id, "session")}
-          className="rounded border border-neutral-400 px-3 py-1 text-sm"
+          className="rounded border border-line px-3 py-1 text-sm"
         >
           Allow for session
         </button>
         <button
           type="button"
           onClick={() => onAnswer(prompt.id, "deny")}
-          className="rounded border border-neutral-400 px-3 py-1 text-sm"
+          className="rounded border border-line px-3 py-1 text-sm"
         >
           Deny
         </button>
