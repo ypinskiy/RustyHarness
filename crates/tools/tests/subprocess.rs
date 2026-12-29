@@ -155,13 +155,10 @@ async fn environment_is_sanitized_and_workspace_injected() {
     assert!(!out.is_error, "{}", out.content);
     // Either side may carry the Windows verbatim (\\?\)
     // prefix; compare with it stripped from both.
-    let normalize = |value: &str| value.strip_prefix(r"\\?\").unwrap_or(value);
     let workspace = dir.path().to_string_lossy().into_owned();
-    assert!(
-        normalize(&out.content).contains(normalize(&workspace)),
-        "{}",
-        out.content
-    );
+    let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(&workspace);
+    let content = out.content.strip_prefix(r"\\?\").unwrap_or(&out.content);
+    assert!(content.contains(workspace), "{}", out.content);
     assert!(
         out.content.contains("NO_SECRET"),
         "parent env must not leak: {}",
