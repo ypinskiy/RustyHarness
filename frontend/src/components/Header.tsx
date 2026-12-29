@@ -6,7 +6,7 @@ interface HeaderProps {
   providers: { id: string; name: string }[];
   providerId: string;
   onProviderChange: (id: string) => void;
-  models: { id: string; name: string }[];
+  models: { id: string }[];
   model: string;
   onModelChange: (id: string) => void;
   thinking: string;
@@ -69,9 +69,10 @@ export default function Header({
           onChange={(e) => onModelChange(e.target.value)}
           className="rounded border border-line px-1 py-1 border-line bg-surface-1"
         >
+          <option value="">(select a model)</option>
           {models.map((entry) => (
             <option key={entry.id} value={entry.id}>
-              {entry.name}
+              {entry.id}
             </option>
           ))}
         </select>

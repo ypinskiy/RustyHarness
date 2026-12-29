@@ -132,12 +132,6 @@ export interface ProviderView {
   has_key: boolean;
 }
 
-export interface ModelInfo {
-  id: string;
-  name: string;
-  context_window: number | null;
-}
-
 export interface ToolView {
   name: string;
   description: string;

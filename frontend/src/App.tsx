@@ -17,6 +17,7 @@ import Sidebar from "./components/Sidebar";
 import type { Attachment } from "./lib/attachments";
 import { estimateTokens } from "./lib/attachments";
 import {
+  addWorkspace,
   createSession,
   deleteSession,
   gitDiff,
@@ -123,6 +124,43 @@ export default function App(): React.JSX.Element {
     return loaded;
   }, []);
 
+  const loadProviderModels = useCallback(async (
+    providerId: string,
+    providersList: ProviderView[],
+    preferredModel?: string | null,
+  ) => {
+    const provider = providersList.find((entry) => entry.id === providerId);
+    let fetched: ModelInfo[] = [];
+    try {
+      fetched = await listModels(providerId);
+    } catch {
+      // An unreachable provider must not blank the selector or
+      // abort startup; fall back to its configured default.
+      fetched = [];
+    }
+    if (fetched.length === 0 && provider?.default_model) {
+      fetched = [{
+        id: provider.default_model,
+        context_window: null,
+        capabilities: {
+          context_window: null,
+          max_output_tokens: null,
+          supports_tools: null,
+          supports_reasoning: null,
+          supports_vision: null,
+        },
+      }];
+    }
+    setModels(fetched);
+    const choice =
+      (preferredModel && fetched.some((entry) => entry.id === preferredModel) ? preferredModel : undefined)
+      ?? provider?.default_model
+      ?? fetched[0]?.id
+      ?? "";
+    setModel(choice);
+    return fetched;
+  }, []);
+
   const openSession = useCallback(async (wsId: string, sessId: string) => {
     const loaded = await loadSession(wsId, sessId);
     void resumeWarnings(wsId, sessId).then(setResumeAlerts).catch(() => setResumeAlerts([]));
@@ -151,12 +189,14 @@ export default function App(): React.JSX.Element {
         setSettings(loadedSettings);
         const selected = loadedThemes.find((theme) => theme.id === loadedSettings.general.theme) ?? loadedThemes[0];
         if (selected) applyTheme(selected, loadedSettings.general.theme_mode);
-        if (loadedSettings.general.default_provider) setProviderId(loadedSettings.general.default_provider);
       }
       setProviders(loadedProviders);
-      if (loadedProviders[0]) {
-        setProviderId(loadedProviders[0].id);
-        setModels(await listModels(loadedProviders[0].id));
+      const initialProvider =
+        loadedProviders.find((entry) => entry.id === loadedSettings?.general.default_provider)
+        ?? loadedProviders[0];
+      if (initialProvider) {
+        setProviderId(initialProvider.id);
+        await loadProviderModels(initialProvider.id, loadedProviders, loadedSettings?.general.default_model);
       }
       if (loadedWorkspaces[0]) {
         setWorkspaceId(loadedWorkspaces[0].id);
@@ -167,7 +207,7 @@ export default function App(): React.JSX.Element {
         }
       }
     })();
-  }, [openSession, refreshSessions, refreshWorkspaces]);
+  }, [loadProviderModels, openSession, refreshSessions, refreshWorkspaces]);
 
   useEffect(() => {
     if (providerId && model) {
@@ -334,7 +374,7 @@ export default function App(): React.JSX.Element {
         providerId={providerId}
         onProviderChange={(id) => {
           setProviderId(id);
-          void listModels(id).then(setModels);
+          void loadProviderModels(id, providers);
         }}
         models={models}
         model={model}
@@ -361,13 +401,28 @@ export default function App(): React.JSX.Element {
         <SettingsView
           onClose={() => setShowSettings(false)}
           onSaved={() => {
-            void listProviders().then(setProviders);
-            void getSettings().then((loaded) => {
-              setSettings(loaded);
-              const selected = themeCatalog.find((theme) => theme.id === loaded.general.theme) ?? themeCatalog[0];
-              if (selected) applyTheme(selected, loaded.general.theme_mode);
-            });
-            void listThemes().then((view) => setThemeCatalog(view.themes));
+            void (async () => {
+              const [loadedProviders, loaded, themeView] = await Promise.all([
+                listProviders(),
+                getSettings().catch(() => null),
+                listThemes().catch(() => null),
+              ]);
+              setProviders(loadedProviders);
+              if (themeView) setThemeCatalog(themeView.themes);
+              if (loaded) {
+                setSettings(loaded);
+                const catalog = themeView?.themes ?? themeCatalog;
+                const selected = catalog.find((theme) => theme.id === loaded.general.theme) ?? catalog[0];
+                if (selected) applyTheme(selected, loaded.general.theme_mode);
+                // Pick up providers/models/defaults added in
+                // Settings, even when the saved provider is new.
+                const target = loaded.general.default_provider ?? providerId;
+                if (target) {
+                  setProviderId(target);
+                  void loadProviderModels(target, loadedProviders, loaded.general.default_model);
+                }
+              }
+            })();
           }}
           workspaceId={workspaceId}
         />
@@ -381,9 +436,14 @@ export default function App(): React.JSX.Element {
           selectedSessionId={sessionId}
           onSelectWorkspace={(id) => void handleSelectWorkspace(id)}
           onAddWorkspace={async () => {
-            const picked = await pickFolder();
-            if (picked) {
+            try {
+              const picked = await pickFolder();
+              if (!picked) return;
+              const added = await addWorkspace(picked);
               await refreshWorkspaces();
+              await handleSelectWorkspace(added.id);
+            } catch (err) {
+              setStatus(`Could not add workspace: ${String(err)}`);
             }
           }}
           onNewSession={() => void handleNewSession()}

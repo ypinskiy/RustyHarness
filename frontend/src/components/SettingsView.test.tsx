@@ -55,7 +55,7 @@ describe("SettingsView", () => {
       if (cmd === "get_settings") return settingsFixture;
       if (cmd === "set_compaction") return { ...settingsFixture.compaction, trigger_percent: 95, keep_last_turns: 1 };
       if (cmd === "fetch_models") {
-        return [{ id: "qwen", context_window: 32768, capabilities: { context_window: 32768, max_output_tokens: null, supports_tools: true, supports_reasoning: true, supports_vision: false } }];
+        return [{ id: "qwen", context_window: 32768, capabilities: { context_window: 32768, max_output_tokens: 4096, supports_tools: true, supports_reasoning: true, supports_vision: false } }];
       }
       if (cmd === "test_connection") return { ok: true, detail: "Connected — 1 model(s) found", model_count: 1 };
       return undefined;
@@ -118,6 +118,69 @@ describe("SettingsView", () => {
 import { render as render2, screen as screen2, waitFor as waitFor2 } from "@testing-library/react";
 import SettingsView2 from "./SettingsView";
 import { fireEvent as fireEvent2 } from "@testing-library/react";
+
+describe("General save confirmation", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") return { themes: [{ id: "default", name: "RustyHarness Default", version: "1.0.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} }], warnings: [] };
+      if (cmd === "get_settings") return settingsFixture;
+      return undefined;
+    });
+  });
+
+  it("shows a confirmation after saving general settings", async () => {
+    render(<SettingsView onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("LM Studio")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("tab", { name: "General" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save general settings" }));
+    await waitFor(() =>
+      expect(screen.getByText("General settings saved")).toBeInTheDocument(),
+    );
+  });
+
+  it("shows an error instead of a confirmation when the save rejects", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") return { themes: [{ id: "default", name: "RustyHarness Default", version: "1.0.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} }], warnings: [] };
+      if (cmd === "get_settings") return settingsFixture;
+      if (cmd === "set_settings") throw new Error("missing required argument");
+      return undefined;
+    });
+    render(<SettingsView onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("LM Studio")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("tab", { name: "General" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save general settings" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Saving general settings failed/)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("General settings saved")).not.toBeInTheDocument();
+  });
+});
+
+describe("Model capability overrides", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") return { themes: [{ id: "default", name: "RustyHarness Default", version: "1.0.0", description: "", colors: { light: {}, dark: {} }, typography: {}, spacing: {}, radius: {}, components: {} }], warnings: [] };
+      if (cmd === "get_settings") return settingsFixture;
+      if (cmd === "fetch_models") {
+        return [{ id: "qwen", context_window: 32768, capabilities: { context_window: 32768, max_output_tokens: 4096, supports_tools: true, supports_reasoning: true, supports_vision: false } }];
+      }
+      return undefined;
+    });
+  });
+
+  it("defaults context and max-output fields to the provider-reported values", async () => {
+    render(<SettingsView onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("LM Studio")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "+ LM Studio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch models" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("qwen context_window override")).toHaveValue(32768),
+    );
+    expect(screen.getByLabelText("qwen max_output_tokens override")).toHaveValue(4096);
+  });
+});
 
 describe("Extensions tab", () => {
   it("lists extensions and toggles enablement", async () => {

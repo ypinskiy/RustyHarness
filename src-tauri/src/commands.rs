@@ -1089,26 +1089,30 @@ pub struct GeneralInput {
 #[tauri::command]
 pub fn set_settings(
     backend: State<'_, Arc<Backend>>,
-    general_input: GeneralInput,
+    // Tauri maps JS `general` to this parameter; the previous
+    // `general_input` name made every call fail with a missing-
+    // argument error, so General settings (incl. theme) never
+    // persisted and the UI showed no confirmation.
+    general: GeneralInput,
 ) -> Result<(), String> {
     let mut config = backend.config.lock().unwrap();
-    let mut general = config.general.clone();
-    general.default_provider = general_input.default_provider;
-    general.default_model = general_input.default_model;
-    general.default_thinking = general_input.default_thinking;
-    general.auto_approve_tools = general_input.auto_approve_tools;
-    general.context_size_cap = general_input.context_size_cap;
-    general.thinking_card_default = general_input.thinking_card_default;
-    general.steer_default = general_input.steer_default;
-    general.checkpoint_retention = general_input.checkpoint_retention;
-    general.output_truncation_cap = general_input.output_truncation_cap;
-    general.secret_detection = general_input.secret_detection;
-    general.theme = general_input.theme;
-    general.theme_mode = general_input.theme_mode;
-    general.turn_cap = general_input.turn_cap.max(1);
-    general.verification_tools = general_input.verification_tools;
-    let truncation_cap = general.output_truncation_cap;
-    config.general = general;
+    let mut updated = config.general.clone();
+    updated.default_provider = general.default_provider;
+    updated.default_model = general.default_model;
+    updated.default_thinking = general.default_thinking;
+    updated.auto_approve_tools = general.auto_approve_tools;
+    updated.context_size_cap = general.context_size_cap;
+    updated.thinking_card_default = general.thinking_card_default;
+    updated.steer_default = general.steer_default;
+    updated.checkpoint_retention = general.checkpoint_retention;
+    updated.output_truncation_cap = general.output_truncation_cap;
+    updated.secret_detection = general.secret_detection;
+    updated.theme = general.theme;
+    updated.theme_mode = general.theme_mode;
+    updated.turn_cap = general.turn_cap.max(1);
+    updated.verification_tools = general.verification_tools;
+    let truncation_cap = updated.output_truncation_cap;
+    config.general = updated;
     store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())?;
     // Apply truncation immediately to already-loaded tools.
     backend.tools.lock().unwrap().truncation =

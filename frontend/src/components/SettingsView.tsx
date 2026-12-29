@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { applyTheme } from "../lib/theme";
 import {
   deleteMcpServer,
   deleteProvider,
@@ -51,6 +52,7 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
   const [themeWarnings, setThemeWarnings] = useState<string[]>([]);
   const [tab, setTab] = useState<Tab>("providers");
   const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
 
   useEffect(() => {
     void getSettings().then(setSettingsState);
@@ -61,7 +63,12 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
 
   const report = (message: string) => {
     setStatus(message);
+    setError("");
     onSaved();
+  };
+  const reportError = (message: string) => {
+    setError(message);
+    setStatus("");
   };
 
   return (
@@ -108,21 +115,26 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
           {status}
         </p>
       )}
+      {error && (
+        <p role="alert" className="mb-3 text-sm text-danger">
+          {error}
+        </p>
+      )}
       {tab === "providers" && (
-        <ProvidersTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
+        <ProvidersTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
       )}
       {tab === "tools" && <ToolsTab />}
       {tab === "skills" && <SkillsTab workspaceId={workspaceId} />}
       {tab === "compaction" && (
-        <CompactionTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
+        <CompactionTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
       )}
       {tab === "mcp" && <McpTab />}
       {tab === "extensions" && <ExtensionsTab />}
       {tab === "diagnostics" && (
-        <DiagnosticsTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
+        <DiagnosticsTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
       )}
       {tab === "general" && (
-        <GeneralTab settings={settings} themes={themes} themeWarnings={themeWarnings} refresh={() => void getSettings().then(setSettingsState)} report={report} />
+        <GeneralTab settings={settings} themes={themes} themeWarnings={themeWarnings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
       )}
     </div>
   );
@@ -132,10 +144,12 @@ function ProvidersTab({
   settings,
   refresh,
   report,
+  reportError,
 }: {
   settings: SettingsView;
   refresh: () => void;
   report: (message: string) => void;
+  reportError: (message: string) => void;
 }) {
   const [editing, setEditing] = useState<ProviderView | null>(null);
   const [form, setForm] = useState<ProviderInput>({
@@ -194,9 +208,14 @@ function ProvidersTab({
   };
 
   const doSave = async () => {
-    await saveProvider(form);
-    if (apiKey.trim()) {
-      await setApiKey(form.id, apiKey.trim());
+    try {
+      await saveProvider(form);
+      if (apiKey.trim()) {
+        await setApiKey(form.id, apiKey.trim());
+      }
+    } catch (err) {
+      reportError(`Saving provider failed: ${String(err)}`);
+      return;
     }
     setEditing(null);
     setForm({ id: "", name: "", base_url: null, default_model: null, headers: {} });
@@ -314,7 +333,7 @@ function ProvidersTab({
             </label>
           )}
           {models.length > 0 && (
-            <ModelOverrides form={form} models={models} onSaved={report} />
+            <ModelOverrides form={form} settings={settings} models={models} onSaved={report} reportError={reportError} />
           )}
           <div className="flex gap-2">
             <button type="submit" className="rounded bg-accent px-3 py-1 text-sm text-on-accent">
@@ -334,14 +353,38 @@ function ProvidersTab({
 
 function ModelOverrides({
   form,
+  settings,
   models,
   onSaved,
+  reportError,
 }: {
   form: ProviderInput;
+  settings: SettingsView;
   models: ModelInfo[];
   onSaved: (message: string) => void;
+  reportError: (message: string) => void;
 }) {
-  const [overrides, setOverrides] = useState<Record<string, Partial<import("../lib/api").ModelCapabilityOverrides>>>({});
+  type Overrides = Partial<import("../lib/api").ModelCapabilityOverrides>;
+  // Seed the numeric fields from the provider-reported (probed)
+  // values, falling back to any already-saved override. Saving
+  // only persists values that differ from the probed ones, so an
+  // untouched field never writes a redundant override.
+  const seed = (model: ModelInfo): Overrides => {
+    const saved = settings.model_overrides[`${form.id}:${model.id}`];
+    return {
+      context_window: saved?.context_window ?? model.context_window ?? null,
+      max_output_tokens: saved?.max_output_tokens ?? model.capabilities.max_output_tokens ?? null,
+      supports_tools: saved?.supports_tools ?? null,
+      supports_reasoning: saved?.supports_reasoning ?? null,
+      supports_vision: saved?.supports_vision ?? null,
+    };
+  };
+  const seedAll = (): Record<string, Overrides> =>
+    Object.fromEntries(models.map((model) => [model.id, seed(model)]));
+  const [overrides, setOverrides] = useState<Record<string, Overrides>>(seedAll);
+  // Reseed only when the fetched model set changes, not on every
+  // settings refresh, so in-progress edits are not wiped.
+  useEffect(() => setOverrides(seedAll()), [models, form.id]);
   const boolSelect = (
     modelId: string,
     field: "supports_tools" | "supports_reasoning" | "supports_vision",
@@ -407,16 +450,26 @@ function ModelOverrides({
             {boolSelect(model.id, "supports_vision", "Vision")}
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                const current = overrides[model.id] ?? {};
+                const contextWindow = current.context_window;
+                const maxOutput = current.max_output_tokens;
                 void saveModelOverride(`${form.id}:${model.id}`, {
-                  context_window: null,
-                  max_output_tokens: null,
-                  supports_tools: null,
-                  supports_reasoning: null,
-                  supports_vision: null,
-                  ...overrides[model.id],
-                }).then(() => onSaved(`Override saved for ${model.id}`))
-              }
+                  context_window:
+                    contextWindow !== undefined && contextWindow !== null && contextWindow !== model.context_window
+                      ? contextWindow
+                      : null,
+                  max_output_tokens:
+                    maxOutput !== undefined && maxOutput !== null && maxOutput !== model.capabilities.max_output_tokens
+                      ? maxOutput
+                      : null,
+                  supports_tools: current.supports_tools ?? null,
+                  supports_reasoning: current.supports_reasoning ?? null,
+                  supports_vision: current.supports_vision ?? null,
+                })
+                  .then(() => onSaved(`Override saved for ${model.id}`))
+                  .catch((err) => reportError(`Saving override failed: ${String(err)}`));
+              }}
               className="rounded border px-2 py-0.5 text-xs border-line"
             >
               Save override
@@ -482,18 +535,24 @@ function CompactionTab({
   settings,
   refresh,
   report,
+  reportError,
 }: {
   settings: SettingsView;
   refresh: () => void;
   report: (message: string) => void;
+  reportError: (message: string) => void;
 }) {
   const [form, setForm] = useState<CompactionSettings>(settings.compaction);
   useEffect(() => setForm(settings.compaction), [settings]);
   const save = async () => {
-    const effective = await setCompaction(form);
-    setForm(effective);
-    refresh();
-    report(`Compaction saved (trigger ${effective.trigger_percent}%, keep last ${effective.keep_last_turns})`);
+    try {
+      const effective = await setCompaction(form);
+      setForm(effective);
+      refresh();
+      report(`Compaction saved (trigger ${effective.trigger_percent}%, keep last ${effective.keep_last_turns})`);
+    } catch (err) {
+      reportError(`Saving compaction settings failed: ${String(err)}`);
+    }
   };
   const numberField = (label: string, key: keyof CompactionSettings, min: number, max: number) => (
     <label className="block text-sm">
@@ -730,10 +789,12 @@ function DiagnosticsTab({
   settings,
   refresh,
   report,
+  reportError,
 }: {
   settings: SettingsView;
   refresh: () => void;
   report: (message: string) => void;
+  reportError: (message: string) => void;
 }) {
   const [form, setForm] = useState<DiagnosticsSettings>(settings.diagnostics);
   useEffect(() => setForm(settings.diagnostics), [settings]);
@@ -755,7 +816,11 @@ function DiagnosticsTab({
       </label>
       <button
         type="button"
-        onClick={() => void setDiagnostics(form).then(() => { refresh(); report("Diagnostics settings saved"); })}
+        onClick={() =>
+          void setDiagnostics(form)
+            .then(() => { refresh(); report("Diagnostics settings saved"); })
+            .catch((err) => reportError(`Saving diagnostics settings failed: ${String(err)}`))
+        }
         className="rounded bg-accent px-3 py-1 text-sm text-on-accent"
       >
         Save diagnostics settings
@@ -770,12 +835,14 @@ function GeneralTab({
   themeWarnings,
   refresh,
   report,
+  reportError,
 }: {
   settings: SettingsView;
   themes: import("../lib/api").Theme[];
   themeWarnings: string[];
   refresh: () => void;
   report: (message: string) => void;
+  reportError: (message: string) => void;
 }) {
   const [form, setForm] = useState<GeneralSettings>(settings.general);
   useEffect(() => setForm(settings.general), [settings]);
@@ -821,7 +888,17 @@ function GeneralTab({
         <input value={form.verification_tools.join(", ")} onChange={(e) => setForm({ ...form, verification_tools: e.target.value.split(",").map((entry) => entry.trim()).filter(Boolean) })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
       </label>
       <label className="block text-sm">Theme
-        <select value={form.theme} onChange={(e) => setForm({ ...form, theme: e.target.value })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+        <select
+          value={form.theme}
+          onChange={(e) => {
+            const next = { ...form, theme: e.target.value };
+            setForm(next);
+            // Preview immediately; Save persists it.
+            const theme = themes.find((entry) => entry.id === next.theme);
+            if (theme) applyTheme(theme, next.theme_mode);
+          }}
+          className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+        >
           {themes.map((theme) => (
             <option key={theme.id} value={theme.id}>{theme.name} (v{theme.version})</option>
           ))}
@@ -830,7 +907,22 @@ function GeneralTab({
       {themeWarnings.map((warning) => (
         <p key={warning} role="alert" className="text-sm text-danger">{warning}</p>
       ))}
-      {select("Theme mode", "theme_mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}
+      <label className="block text-sm">Theme mode
+        <select
+          value={form.theme_mode ?? ""}
+          onChange={(e) => {
+            const next = { ...form, theme_mode: e.target.value };
+            setForm(next);
+            const theme = themes.find((entry) => entry.id === next.theme);
+            if (theme) applyTheme(theme, next.theme_mode);
+          }}
+          className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+        >
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
       {numberField("Context size cap (0 = uncapped)", "context_size_cap")}
       {select("Thinking-card default", "thinking_card_default", [["expanded", "Expanded"], ["collapsed", "Collapsed"]])}
       {select("Steer default", "steer_default", [["queue", "Queue"], ["steer", "Steer"]])}
@@ -839,7 +931,11 @@ function GeneralTab({
       {toggle("Secret detection (redact)", "secret_detection")}
       <button
         type="button"
-        onClick={() => void setSettings(form).then(() => { refresh(); report("General settings saved"); })}
+        onClick={() =>
+          void setSettings(form)
+            .then(() => { refresh(); report("General settings saved"); })
+            .catch((err) => reportError(`Saving general settings failed: ${String(err)}`))
+        }
         className="rounded bg-accent px-3 py-1 text-sm text-on-accent"
       >
         Save general settings
