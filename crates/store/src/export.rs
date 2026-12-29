@@ -259,6 +259,7 @@ mod tests {
                     tool_version: Some("1.0.0".to_string()),
                     args: serde_json::json!({ "path": "a.txt" }),
                     status: harness_core::ToolCallStatus::Succeeded,
+                    redacted: false,
                     result: Some("contents".to_string()),
                     collapsed: false,
                     started_at: None,

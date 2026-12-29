@@ -9,7 +9,7 @@ use std::path::Path;
 use notify::{Config, Event, EventKind, RecursiveMode, Watcher as NotifyWatcher};
 
 /// Which loaded-content area changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum LoadedChange {
     Skills,
     Context,

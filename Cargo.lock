@@ -3388,6 +3388,7 @@ dependencies = [
  "chrono",
  "harness-core",
  "mcp",
+ "notify",
  "provider",
  "serde",
  "serde_json",

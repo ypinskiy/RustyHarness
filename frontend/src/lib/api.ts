@@ -62,6 +62,7 @@ export type Block =
       tool_version?: string | null;
       args: unknown;
       status: "pending" | "running" | "succeeded" | "failed" | "denied";
+      redacted: boolean;
       result?: string | null;
       collapsed: boolean;
       started_at?: string | null;
@@ -74,6 +75,7 @@ export type Block =
       tool: string;
       content: string;
       is_error: boolean;
+      redacted: boolean;
     }
   | {
       type: "compaction";

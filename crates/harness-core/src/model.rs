@@ -61,6 +61,10 @@ pub enum Block {
         tool_version: Option<String>,
         args: Value,
         status: ToolCallStatus,
+        /// True when the result was redacted by secret detection
+        /// (PLAN §3.29, detection lands in Phase 8).
+        #[serde(default)]
+        redacted: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<String>,
         #[serde(default)]
@@ -78,6 +82,9 @@ pub enum Block {
         content: String,
         #[serde(default)]
         is_error: bool,
+        /// True when the content was redacted by secret detection.
+        #[serde(default)]
+        redacted: bool,
     },
     /// A compaction summary inserted in place of archived turns
     /// (PLAN §5.3, Phase 9.5). The removed turns live in the
@@ -207,6 +214,7 @@ mod tests {
                     tool_version: Some("1.0.0".into()),
                     args: serde_json::json!({ "path": "a.txt" }),
                     status: ToolCallStatus::Succeeded,
+                    redacted: false,
                     result: Some("contents".into()),
                     collapsed: false,
                     started_at: None,
@@ -218,6 +226,7 @@ mod tests {
                     tool: "read".into(),
                     content: "contents".into(),
                     is_error: false,
+                    redacted: false,
                 },
             ],
         );

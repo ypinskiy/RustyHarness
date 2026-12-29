@@ -188,6 +188,7 @@ fn record_tool_result(history: &mut Vec<Message>, call: &ToolCall, output: &Tool
             tool: call.name.clone(),
             content: output.content.clone(),
             is_error: output.is_error,
+            redacted: false,
         }],
     ));
 }
@@ -211,6 +212,7 @@ fn open_tool_call(
         tool_version: version.clone(),
         args: parse_args(&call.arguments),
         status: ToolCallStatus::Pending,
+        redacted: false,
         result: None,
         collapsed: false,
         started_at: Some(started_at),
@@ -519,6 +521,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                         tool_version: v,
                         args: parse_args(&extra.arguments),
                         status: ToolCallStatus::Pending,
+                        redacted: false,
                         result: None,
                         collapsed: false,
                         started_at: None,

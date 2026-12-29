@@ -1,7 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import AskUserPanel, { type AskUserPrompt } from "./components/AskUserPanel";
+import ApprovalCard from "./components/ApprovalCard";
 import ChatPane from "./components/ChatPane";
+import FileTree from "./components/FileTree";
+import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
 import Sidebar from "./components/Sidebar";
@@ -14,6 +18,7 @@ import {
   listModels,
   listProviders,
   listSessions,
+  listTools,
   listWorkspaces,
   loadSession,
   pickFolder,
@@ -48,7 +53,35 @@ export default function App(): React.JSX.Element {
   const [approval, setApproval] = useState<ApprovalPrompt | null>(null);
   const [askUser, setAskUser] = useState<AskUserPrompt | null>(null);
   const [status, setStatus] = useState("Ready");
+  const [provenance, setProvenance] = useState<Record<string, boolean | null>>({});
+  const [projectContent, setProjectContent] = useState<string | null>(null);
+  const [todoContent, setTodoContent] = useState<string | null>(null);
+  const [lastSent, setLastSent] = useState<string | null>(null);
   const [contextWindow, setContextWindow] = useState<number | null>(null);
+
+  const refreshProjectFiles = useCallback(async (wsId: string) => {
+    try {
+      setProjectContent(await invoke<string>("read_project_file", { workspaceId: wsId, which: "project" }));
+      setTodoContent(await invoke<string>("read_project_file", { workspaceId: wsId, which: "todo" }));
+    } catch {
+      setProjectContent(null);
+      setTodoContent(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void listTools().then((view) =>
+      setProvenance(Object.fromEntries(view.tools.map((tool) => [tool.name, tool.builtin]))),
+    );
+    let unlisten: (() => void) | undefined;
+    void listen("loaded-change", () => {
+      if (workspaceId) void refreshProjectFiles(workspaceId);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, [workspaceId]);
 
   const refreshWorkspaces = useCallback(async () => {
     const loaded = await listWorkspaces();
@@ -67,6 +100,7 @@ export default function App(): React.JSX.Element {
     setSession(loaded);
     setSessionId(sessId);
     setStream(initialStreamState(loaded.messages));
+    void refreshProjectFiles(wsId);
     if (loaded.provider_id) setProviderId(loaded.provider_id);
     if (loaded.model) setModel(loaded.model);
   }, []);
@@ -109,6 +143,7 @@ export default function App(): React.JSX.Element {
         setStatus("Select a workspace and session first.");
         return;
       }
+      setLastSent(text);
       const userMessage = {
         id: `local-${Date.now()}`,
         role: "user" as const,
@@ -228,53 +263,50 @@ export default function App(): React.JSX.Element {
               void deleteSession(workspaceId, id).then(() => refreshSessions(workspaceId));
             }
           }}
-        />
+          stats={
+            session
+              ? `${session.stats.turn_count} turns \u00b7 \u2191 ${session.stats.prompt_tokens} \u2193 ${session.stats.completion_tokens} \u00b7 active ${(session.stats.active_ms / 1000).toFixed(0)}s`
+              : undefined
+          }
+        >
+          {workspaceId && (
+            <FileTree
+              load={async (path) => invoke("list_tree", { workspaceId, path })}
+            />
+          )}
+        </Sidebar>
         <main className="flex flex-1 flex-col overflow-hidden">
+          <ProjectSummary content={projectContent} />
+          <TodoPanel content={todoContent} />
           <div className="flex-1 overflow-hidden">
-            <ChatPane messages={stream.messages} />
+            <ChatPane
+              messages={stream.messages}
+              turns={session?.turns ?? []}
+              provenance={provenance}
+            />
           </div>
-          {approval && (
-            <section
-              aria-label="Approval needed"
-              className="border-t border-amber-400 bg-amber-50 px-4 py-3 dark:bg-amber-950"
-            >
-              <p>
-                Approve <strong>{approval.tool}</strong> ({approval.side_effects})?
-              </p>
-              <pre className="mt-1 overflow-auto text-xs">{JSON.stringify(approval.args)}</pre>
-              <div className="mt-2 flex gap-2">
+          {stream.lastError && (
+            <section aria-label="Error" className="border-t border-red-400 bg-red-50 px-4 py-2 dark:bg-red-950">
+              <p className="text-sm text-red-700 dark:text-red-300">{stream.lastError}</p>
+              {lastSent && (
                 <button
                   type="button"
-                  onClick={() => {
-                    void invoke("answer_approval", { id: approval.id, decision: "once" });
-                    setApproval(null);
-                  }}
-                  className="rounded bg-blue-600 px-3 py-1 text-sm font-semibold text-white"
+                  onClick={() => void handleSend(lastSent, [])}
+                  className="mt-1 rounded bg-red-600 px-3 py-1 text-sm font-semibold text-white"
                 >
-                  Allow once
+                  Retry
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void invoke("answer_approval", { id: approval.id, decision: "session" });
-                    setApproval(null);
-                  }}
-                  className="rounded border border-neutral-400 px-3 py-1 text-sm"
-                >
-                  Allow for session
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void invoke("answer_approval", { id: approval.id, decision: "deny" });
-                    setApproval(null);
-                  }}
-                  className="rounded border border-neutral-400 px-3 py-1 text-sm"
-                >
-                  Deny
-                </button>
-              </div>
+              )}
             </section>
+          )}
+          {approval && (
+            <ApprovalCard
+              prompt={approval}
+              onAnswer={(id, decision) => {
+                void invoke("answer_approval", { id, decision });
+                setApproval(null);
+              }}
+            />
           )}
           <AskUserPanel
             prompt={askUser}

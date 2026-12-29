@@ -1,6 +1,8 @@
 import type { SessionView, Workspace } from "../lib/api";
 
 interface SidebarProps {
+  children?: React.ReactNode;
+  stats?: string;
   workspaces: Workspace[];
   selectedWorkspaceId: string | null;
   sessions: SessionView[];
@@ -14,6 +16,8 @@ interface SidebarProps {
 
 /** Workspace + session sidebar (PLAN §6). */
 export default function Sidebar({
+  children,
+  stats,
   workspaces,
   selectedWorkspaceId,
   sessions,
@@ -88,6 +92,12 @@ export default function Sidebar({
           </li>
         ))}
       </ul>
+      {children}
+      {stats && (
+        <p className="border-t border-neutral-300 px-3 py-2 text-xs text-neutral-500 dark:border-neutral-700">
+          {stats}
+        </p>
+      )}
     </nav>
   );
 }

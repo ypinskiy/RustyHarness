@@ -25,6 +25,7 @@ tools = { path = "../crates/tools" }
 uuid = { workspace = true }
 chrono = { workspace = true }
 tauri-plugin-dialog = "2"
+notify = { workspace = true }
 tokio = { workspace = true }
 tauri = { version = "2", features = [] }
 tracing = { workspace = true }

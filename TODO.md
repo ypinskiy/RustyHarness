@@ -446,37 +446,47 @@ reference; this file is the execution order.
 
 ## Phase 7 — Rendering: markdown, thinking & tool cards
 
-- [ ] Markdown renderer: headings, lists, tables, task lists, code
+> Implementation complete 2026-12-28: DOMPurify-sanitized marked
+> renderer (highlight.js + copy buttons, incremental during
+> streaming), thinking/tool cards with collapse semantics and
+> provenance badges, shared formatElapsed + 200 ms live ticking,
+> ApprovalCard with exact-args expansion, Project Summary / TODO
+> panels refreshed on watcher events, per-turn token footers and
+> session stats, lazy file tree, inline error banner with retry.
+> QA bullet (live reasoning + tool-call prompt) remains manual.
+
+
+- [x] Markdown renderer: headings, lists, tables, task lists, code
       blocks with syntax highlighting + copy button; **DOMPurify
       sanitization** before render; incremental render during streaming.
-- [ ] Thinking cards: distinct styling, "Thinking…" + elapsed while
+- [x] Thinking cards: distinct styling, "Thinking…" + elapsed while
       streaming; expanded during streaming, collapsed when answer starts
       (configurable); persisted `collapsed` state.
-- [ ] Tool-call cards: name + one-line summary, status icon;
+- [x] Tool-call cards: name + one-line summary, status icon;
       expandable to full args + raw result; collapsed by default when
       done. Show a small "built-in" / "custom" provenance badge (§3.16).
       Approval cards are collapsed by default with Approve/Deny and an
       expanded view showing the exact command/arguments (§3.20).
       Results flagged by secret detection get a red border and a
       "Possible secret detected — redacted" badge (§3.29).
-- [ ] Elapsed time underneath every action (PLAN §3.15): small muted
+- [x] Elapsed time underneath every action (PLAN §3.15): small muted
       line below thinking, text, tool-call, and compaction blocks —
       live ticking (~200 ms) from `started_at` while running, frozen at
       the persisted `duration_ms` on completion, restored as-is on
       resume. One shared `formatElapsed(ms)` helper (`0.8s`, `12.4s`,
       `1m 23s`); user messages get no timer. Frontend tests for the
       formatter and for ticking stopping on the final event.
-- [ ] Project files UI (PLAN §3.17): collapsed "Project Summary"
+- [x] Project files UI (PLAN §3.17): collapsed "Project Summary"
       panel from PROJECT.md; live TODO.md panel with completed steps
       struck through, refreshed on watcher events.
-- [ ] Per-turn token footer (§3.24) and session stats panel (§3.23)
+- [x] Per-turn token footer (§3.24) and session stats panel (§3.23)
       — total tokens in/out, turns, files changed, active elapsed time.
-- [ ] File tree UI (PLAN §3.28): expandable/collapsible sidebar
+- [x] File tree UI (PLAN §3.28): expandable/collapsible sidebar
       tree, lazy-loaded, `.gitignore`-aware, collapse state persisted;
       edited-file marks land in Phase 8.
-- [ ] Error blocks: provider/tool errors rendered inline with a retry
+- [x] Error blocks: provider/tool errors rendered inline with a retry
       affordance where safe.
-- [ ] Frontend tests: markdown sanitization (script injection blocked),
+- [x] Frontend tests: markdown sanitization (script injection blocked),
       thinking/tool card collapse behavior, streaming render.
 - [ ] **QA:** prompt that produces reasoning + tool calls; verify cards
       expand/collapse, resume preserves collapse state, export matches.

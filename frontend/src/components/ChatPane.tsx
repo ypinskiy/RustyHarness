@@ -1,49 +1,144 @@
-import type { Block, Message } from "../lib/api";
+import { useEffect, useState } from "react";
+import type { Block, Message, TurnRecord } from "../lib/api";
+import { formatElapsed } from "../lib/time";
+import Elapsed from "./Elapsed";
+import Markdown from "./Markdown";
 
-function formatElapsed(ms: number | null | undefined): string | null {
-  if (ms == null) return null;
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+function toolSummary(block: Extract<Block, { type: "tool_call" }>): string {
+  const args = block.args as Record<string, unknown> | null;
+  if (!args || typeof args !== "object") return "";
+  const str = (key: string): string | undefined =>
+    typeof args[key] === "string" ? (args[key] as string) : undefined;
+  if (str("path")) return str("path") as string;
+  if (str("command")) return `${str("command") as string}`;
+  if (str("pattern")) return `pattern ${str("pattern") as string}`;
+  if (str("name")) return str("name") as string;
+  return "";
 }
 
-function renderBlock(block: Block): React.JSX.Element | null {
+function statusIcon(status: string): string {
+  switch (status) {
+    case "succeeded":
+      return "✓";
+    case "failed":
+      return "✗";
+    case "denied":
+      return "⊘";
+    default:
+      return "…";
+  }
+}
+
+function ThinkingCard({ block }: { block: Extract<Block, { type: "thinking" }> }) {
+  const streaming = block.duration_ms == null;
+  const [open, setOpen] = useState(!streaming ? !block.collapsed : true);
+  const [userChoice, setUserChoice] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!streaming && userChoice === null) setOpen(!block.collapsed);
+  }, [streaming, block.collapsed, userChoice]);
+  return (
+    <details
+      open={open}
+      onToggle={(e) => {
+        setUserChoice((e.target as HTMLDetailsElement).open);
+        setOpen((e.target as HTMLDetailsElement).open);
+      }}
+      className="rounded border border-dashed border-neutral-400 bg-neutral-50 px-3 py-1 dark:bg-neutral-900"
+    >
+      <summary className="cursor-pointer text-sm italic text-neutral-600 dark:text-neutral-400">
+        {streaming ? "Thinking…" : "Thinking"}
+        <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} liveLabel="Thinking…" />
+      </summary>
+      <div className="mt-2 text-sm">
+        <Markdown text={block.text} />
+      </div>
+    </details>
+  );
+}
+
+function ToolCard({
+  block,
+  builtin,
+}: {
+  block: Extract<Block, { type: "tool_call" }>;
+  builtin?: boolean | null;
+}) {
+  const done = block.duration_ms != null;
+  const [open, setOpen] = useState(false);
+  const [userChoice, setUserChoice] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (done && userChoice === null) setOpen(false);
+  }, [done, userChoice]);
+  const summary = toolSummary(block);
+  return (
+    <details
+      open={open}
+      onToggle={(e) => {
+        setUserChoice((e.target as HTMLDetailsElement).open);
+        setOpen((e.target as HTMLDetailsElement).open);
+      }}
+      className={`rounded border px-3 py-1 ${
+        block.redacted
+          ? "border-red-500 bg-red-50 dark:bg-red-950"
+          : "border-neutral-300 dark:border-neutral-700"
+      }`}
+    >
+      <summary className="cursor-pointer font-mono text-sm">
+        {statusIcon(block.status)} {block.tool}
+        {summary ? ` ${summary}` : ""}
+        {block.tool_version ? ` · v${block.tool_version}` : ""}
+        {builtin === true && (
+          <span className="ml-2 rounded bg-neutral-200 px-1 text-xs dark:bg-neutral-700">built-in</span>
+        )}
+        {builtin === false && (
+          <span className="ml-2 rounded bg-neutral-200 px-1 text-xs dark:bg-neutral-700">custom</span>
+        )}
+        {block.redacted && (
+          <span className="ml-2 rounded bg-red-600 px-1 text-xs text-white">
+            Possible secret detected — redacted
+          </span>
+        )}
+      </summary>
+      <pre className="mt-2 overflow-auto text-xs">{JSON.stringify(block.args, null, 2)}</pre>
+      {block.result != null && <pre className="mt-2 overflow-auto text-xs">{block.result}</pre>}
+      <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} />
+    </details>
+  );
+}
+
+function renderBlock(
+  block: Block,
+  provenance: Record<string, boolean | null>,
+): React.JSX.Element | null {
   switch (block.type) {
     case "text":
       return (
-        <p className="whitespace-pre-wrap">
-          {block.text}
-          {formatElapsed(block.duration_ms) && (
-            <span className="block text-xs text-neutral-500">{formatElapsed(block.duration_ms)}</span>
-          )}
-        </p>
+        <div>
+          <Markdown text={block.text} />
+          <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} />
+        </div>
       );
     case "thinking":
-      return (
-        <details className="rounded border border-neutral-300 px-3 py-1 dark:border-neutral-700">
-          <summary className="cursor-pointer text-sm text-neutral-500">
-            Thinking{formatElapsed(block.duration_ms) ? ` · ${formatElapsed(block.duration_ms)}` : ""}
-          </summary>
-          <p className="mt-2 whitespace-pre-wrap text-sm">{block.text}</p>
-        </details>
-      );
-    case "tool_call": {
-      const elapsed = formatElapsed(block.duration_ms);
-      return (
-        <details className="rounded border border-neutral-300 px-3 py-1 dark:border-neutral-700">
-          <summary className="cursor-pointer text-sm font-mono">
-            {block.tool}
-            {block.tool_version ? ` (v${block.tool_version})` : ""} · {block.status}
-            {elapsed ? ` · ${elapsed}` : ""}
-          </summary>
-          <pre className="mt-2 overflow-auto text-xs">{JSON.stringify(block.args, null, 2)}</pre>
-          {block.result != null && <pre className="mt-2 overflow-auto text-xs">{block.result}</pre>}
-        </details>
-      );
-    }
+      return <ThinkingCard block={block} />;
+    case "tool_call":
+      return <ToolCard block={block} builtin={provenance[block.tool]} />;
     case "tool_result":
       return (
-        <p className={`text-sm ${block.is_error ? "text-red-600 dark:text-red-400" : ""}`}>
+        <p
+          className={`rounded border px-3 py-1 text-sm ${
+            block.redacted
+              ? "border-red-500 bg-red-50 dark:bg-red-950"
+              : block.is_error
+                ? "border-red-300 text-red-600 dark:text-red-400"
+                : "border-neutral-300 dark:border-neutral-700"
+          }`}
+        >
           <strong>tool result ({block.tool}):</strong> {block.content}
+          {block.redacted && (
+            <span className="ml-2 rounded bg-red-600 px-1 text-xs text-white">
+              Possible secret detected — redacted
+            </span>
+          )}
         </p>
       );
     case "compaction":
@@ -51,16 +146,36 @@ function renderBlock(block: Block): React.JSX.Element | null {
         <details className="rounded border border-neutral-300 px-3 py-1 dark:border-neutral-700">
           <summary className="cursor-pointer text-sm">
             Compaction — {block.compacted_turn_count} turns archived, {block.kept_turn_count} kept
+            {block.duration_ms != null && ` · ${formatElapsed(block.duration_ms)}`}
           </summary>
           <p className="mt-2 whitespace-pre-wrap text-sm">{block.text}</p>
+          <Elapsed startedAt={block.started_at} durationMs={block.duration_ms} />
         </details>
       );
   }
 }
 
-/** Transcript pane: one section per message, blocks rendered
- * incrementally by the stream reducer. */
-export default function ChatPane({ messages }: { messages: Message[] }) {
+function TurnFooter({ turn }: { turn: TurnRecord }) {
+  return (
+    <p className="text-xs text-neutral-500">
+      ↑ {(turn.prompt_tokens / 1000).toFixed(1)}k · ↓ {(turn.completion_tokens / 1000).toFixed(1)}k ·{" "}
+      {(turn.total_tokens / 1000).toFixed(1)}k total{turn.estimated ? " (est.)" : ""} · {turn.model} · Took{" "}
+      {formatElapsed(turn.active_ms)}
+    </p>
+  );
+}
+
+/** Transcript pane. Turn footers (§3.24) render after each
+ * user-message group, matched to `session.turns` by order. */
+export default function ChatPane({
+  messages,
+  turns = [],
+  provenance = {},
+}: {
+  messages: Message[];
+  turns?: TurnRecord[];
+  provenance?: Record<string, boolean | null>;
+}) {
   if (messages.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-neutral-500">
@@ -68,25 +183,43 @@ export default function ChatPane({ messages }: { messages: Message[] }) {
       </div>
     );
   }
+  const turnIndexAt = (index: number): number => {
+    let count = 0;
+    for (let i = 0; i <= index; i += 1) {
+      if (messages[i].role === "user") count += 1;
+    }
+    return count;
+  };
   return (
     <div className="space-y-4 overflow-auto px-4 py-4" aria-label="Transcript">
-      {messages.map((message) => (
-        <section
-          key={message.id}
-          data-role={message.role}
-          className={message.role === "user" ? "ml-auto max-w-[80%] rounded-lg bg-neutral-200 px-3 py-2 dark:bg-neutral-800" : ""}
-        >
-          <h3 className="mb-1 text-xs font-semibold uppercase text-neutral-500">
-            {message.role}
-            {message.steered && " · steered"}
-          </h3>
-          <div className="space-y-2">
-            {message.blocks.map((block, index) => (
-              <div key={index}>{renderBlock(block)}</div>
-            ))}
+      {messages.map((message, index) => {
+        const isLastOfTurn =
+          index === messages.length - 1 || messages[index + 1].role === "user";
+        const turn = isLastOfTurn ? turns[turnIndexAt(index) - 1] : undefined;
+        return (
+          <div key={message.id} className="space-y-2">
+            <section
+              data-role={message.role}
+              className={
+                message.role === "user"
+                  ? "ml-auto max-w-[80%] rounded-lg bg-neutral-200 px-3 py-2 dark:bg-neutral-800"
+                  : ""
+              }
+            >
+              <h3 className="mb-1 text-xs font-semibold uppercase text-neutral-500">
+                {message.role}
+                {message.steered && " · steered"}
+              </h3>
+              <div className="space-y-2">
+                {message.blocks.map((block, blockIndex) => (
+                  <div key={blockIndex}>{renderBlock(block, provenance)}</div>
+                ))}
+              </div>
+            </section>
+            {turn && <TurnFooter turn={turn} />}
           </div>
-        </section>
-      ))}
+        );
+      })}
     </div>
   );
 }

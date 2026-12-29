@@ -52,6 +52,9 @@ pub fn run() {
                 .await;
                 *backend_for_tools.tools.lock().unwrap() = loaded;
             });
+            if let Some(last) = backend.workspaces.lock().unwrap().last_opened().cloned() {
+                backend.restart_watcher(app.handle(), &last.path);
+            }
             app.manage(backend);
             Ok(())
         })
@@ -90,6 +93,8 @@ pub fn run() {
             commands::set_skill_enabled,
             commands::pick_folder,
             commands::list_files,
+            commands::read_project_file,
+            commands::list_tree,
             commands::context_window,
         ])
         .run(tauri::generate_context!())

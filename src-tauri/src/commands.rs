@@ -102,14 +102,28 @@ pub fn remove_workspace(backend: State<'_, Arc<Backend>>, id: String) -> Result<
 }
 
 #[tauri::command]
-pub fn select_workspace(backend: State<'_, Arc<Backend>>, id: String) -> Result<(), String> {
+pub fn select_workspace(
+    app: AppHandle,
+    backend: State<'_, Arc<Backend>>,
+    id: String,
+) -> Result<(), String> {
     let id = Uuid::parse_str(&id).map_err(|e| e.to_string())?;
+    let path = backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|entry| entry.path.clone());
     backend
         .workspaces
         .lock()
         .unwrap()
         .touch(id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(path) = path {
+        backend.restart_watcher(&app, &path);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -442,6 +456,104 @@ pub fn list_files(
     }
     matches.sort();
     Ok(matches)
+}
+
+// ---------------------------------------------------------------------------
+// Project files & file tree (Phase 7)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn read_project_file(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    which: String,
+) -> Result<String, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let Some(workspace) = backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .get(workspace_id)
+        .cloned()
+    else {
+        return err("workspace not registered");
+    };
+    let file = match which.as_str() {
+        "todo" => "TODO.md",
+        "scratch" => "SCRATCH.md",
+        "project" => "PROJECT.md",
+        other => return err(format!("unknown project file: {other}")),
+    };
+    std::fs::read_to_string(workspace.path.join(".rustyharness").join(file))
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct TreeEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// One directory level of the workspace tree (lazy). Skips
+/// `.git`, `node_modules`, `target`, and simple `.gitignore`
+/// basename patterns; full gitignore semantics land in Phase 8.
+#[tauri::command]
+pub fn list_tree(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    path: String,
+) -> Result<Vec<TreeEntry>, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let Some(workspace) = backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .get(workspace_id)
+        .cloned()
+    else {
+        return err("workspace not registered");
+    };
+    let root = workspace.path.join(&path);
+    if !root.starts_with(&workspace.path) {
+        return err("path escapes workspace");
+    }
+    let mut ignored: Vec<String> = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(workspace.path.join(".gitignore")) {
+        for line in text.lines() {
+            let line = line.trim();
+            if !line.is_empty() && !line.starts_with('#') {
+                ignored.push(line.trim_end_matches('/').to_string());
+            }
+        }
+    }
+    let mut entries: Vec<TreeEntry> = Vec::new();
+    let Ok(read_dir) = std::fs::read_dir(&root) else {
+        return err("directory not found");
+    };
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(name.as_str(), ".git" | "node_modules" | "target") {
+            continue;
+        }
+        if ignored.contains(&name) {
+            continue;
+        }
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        let relative = entry
+            .path()
+            .strip_prefix(&workspace.path)
+            .unwrap_or(&entry.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.push(TreeEntry {
+            name,
+            path: relative,
+            is_dir,
+        });
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
+    Ok(entries)
 }
 
 // ---------------------------------------------------------------------------

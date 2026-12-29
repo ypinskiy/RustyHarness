@@ -87,6 +87,7 @@ export function reduceStream(state: StreamState, event: StreamEvent): StreamStat
         tool_version: event.tool_version,
         args: event.args,
         status: "running",
+        redacted: false,
         collapsed: false,
         started_at: event.started_at,
       });

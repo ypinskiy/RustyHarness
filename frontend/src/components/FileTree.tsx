@@ -1,0 +1,108 @@
+import { useEffect, useState } from "react";
+
+export interface TreeEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+const COLLAPSE_KEY = "rustyharness.file-tree.collapsed";
+
+function loadCollapsed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(COLLAPSE_KEY) ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsed(set: Set<string>): void {
+  try {
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...set]));
+  } catch {
+    // Storage unavailable (e.g. tests): collapse state is session-only.
+  }
+}
+
+/** Lazy, expandable sidebar file tree (PLAN §3.28). Directories
+ * load on first expansion; collapse state persists. */
+export default function FileTree({
+  load,
+}: {
+  load: (path: string) => Promise<TreeEntry[]>;
+}) {
+  const [root, setRoot] = useState<TreeEntry[]>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => loadCollapsed());
+  const [children, setChildren] = useState<Record<string, TreeEntry[]>>({});
+
+  useEffect(() => {
+    void load("").then(setRoot);
+  }, []);
+
+  const toggle = (entry: TreeEntry): void => {
+    if (expanded.has(entry.path)) {
+      setExpanded((current) => {
+        const next = new Set(current);
+        next.delete(entry.path);
+        return next;
+      });
+      setCollapsed((current) => {
+        const next = new Set(current);
+        next.add(entry.path);
+        saveCollapsed(next);
+        return next;
+      });
+      return;
+    }
+    if (!(entry.path in children)) {
+      void load(entry.path).then((loaded) => {
+        setChildren((current) => ({ ...current, [entry.path]: loaded }));
+      });
+    }
+    setExpanded((current) => new Set(current).add(entry.path));
+    setCollapsed((current) => {
+      const next = new Set(current);
+      next.delete(entry.path);
+      saveCollapsed(next);
+      return next;
+    });
+  };
+
+  const renderEntries = (entries: TreeEntry[], depth: number): React.JSX.Element[] =>
+    entries.map((entry) => {
+      const isOpen = expanded.has(entry.path) && !collapsed.has(entry.path);
+      return (
+        <li key={entry.path}>
+          {entry.is_dir ? (
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => toggle(entry)}
+              className="block w-full truncate px-2 py-0.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              style={{ paddingLeft: `${depth * 12 + 8}px` }}
+            >
+              {isOpen ? "▾" : "▸"} {entry.name}
+            </button>
+          ) : (
+            <span
+              className="block truncate px-2 py-0.5 text-sm"
+              style={{ paddingLeft: `${depth * 12 + 20}px` }}
+            >
+              {entry.name}
+            </span>
+          )}
+          {entry.is_dir && isOpen && children[entry.path] && (
+            <ul>{renderEntries(children[entry.path], depth + 1)}</ul>
+          )}
+        </li>
+      );
+    });
+
+  return (
+    <div className="border-t border-neutral-300 px-2 py-2 dark:border-neutral-700">
+      <h2 className="mb-1 px-1 text-sm font-semibold">Files</h2>
+      <ul>{renderEntries(root, 0)}</ul>
+    </div>
+  );
+}

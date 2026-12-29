@@ -106,6 +106,8 @@ pub struct Backend {
     pub pending: Mutex<PendingRequests>,
     /// model id -> context window, from probe / metadata.
     pub context_windows: Mutex<std::collections::HashMap<String, usize>>,
+    /// Live file watcher for the selected workspace (Phase 7).
+    pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pub global_dir: PathBuf,
 }
 
@@ -134,6 +136,7 @@ impl Backend {
             active: Mutex::new(ActiveRun::default()),
             pending: Mutex::new(PendingRequests::default()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
+            watcher: Mutex::new(None),
         })
     }
 
@@ -155,6 +158,24 @@ impl Backend {
             active: Mutex::new(ActiveRun::default()),
             pending: Mutex::new(PendingRequests::default()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
+            watcher: Mutex::new(None),
+        }
+    }
+
+    /// (Re)start the skills/context/project-file watcher for a
+    /// workspace, emitting `loaded-change` events as the user
+    /// or agent edits files.
+    pub fn restart_watcher(&self, app: &tauri::AppHandle, workspace_root: &std::path::Path) {
+        use tauri::Emitter;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let app_clone = app.clone();
+        tokio::spawn(async move {
+            while let Some(change) = rx.recv().await {
+                let _ = app_clone.emit("loaded-change", change);
+            }
+        });
+        if let Ok(watcher) = skills::watch(&self.global_dir, workspace_root, tx) {
+            *self.watcher.lock().unwrap() = Some(watcher);
         }
     }
 }
