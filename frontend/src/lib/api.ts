@@ -351,6 +351,7 @@ export interface Theme {
   spacing: Record<string, string>;
   radius: Record<string, string>;
   components: unknown;
+  background?: Record<string, string>;
   builtin?: boolean;
 }
 

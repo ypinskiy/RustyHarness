@@ -40,7 +40,7 @@ pub fn run() {
         .setup(|app| {
             let backend =
                 Arc::new(Backend::init().map_err(|e| -> Box<dyn std::error::Error> { e })?);
-            let _ = themes::seed_default(&backend.global_dir);
+            let _ = themes::seed_bundled(&backend.global_dir);
             let global_dir = backend.global_dir.clone();
             let resource_dir = app.path().resource_dir().ok();
             let config_text = std::fs::read_to_string(global_dir.join("config.toml")).ok();

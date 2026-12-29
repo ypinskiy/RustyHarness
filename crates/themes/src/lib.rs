@@ -36,6 +36,13 @@ pub const REQUIRED_TOKENS: &[&str] = &[
 ];
 
 const DEFAULT_THEME_JSON: &str = include_str!("../../../themes/default.json");
+const FROSTED_GLASS_THEME_JSON: &str = include_str!("../../../themes/frosted-glass.json");
+
+/// Bundled themes seeded on first launch (never overwritten).
+const BUNDLED_THEMES: &[(&str, &str)] = &[
+    ("default.json", DEFAULT_THEME_JSON),
+    ("frosted-glass.json", FROSTED_GLASS_THEME_JSON),
+];
 
 /// One theme file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +61,10 @@ pub struct Theme {
     pub radius: BTreeMap<String, String>,
     #[serde(default)]
     pub components: serde_json::Value,
+    /// Page background (CSS `background` value) per palette,
+    /// e.g. an aurora gradient the translucent surfaces sit on.
+    #[serde(default)]
+    pub background: BTreeMap<String, String>,
     /// True for the seeded built-in theme.
     #[serde(default, skip_serializing)]
     pub builtin: bool,
@@ -141,22 +152,33 @@ pub fn discover(global_dir: &Path) -> ThemeReport {
     report
 }
 
-/// Seed the built-in `default.json` into the global themes
-/// folder when absent. Never overwrites a user-edited copy.
+/// Seed all bundled themes into the global themes folder when
+/// absent. Never overwrites a user-edited copy.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] when a write fails.
+pub fn seed_bundled(global_dir: &Path) -> std::io::Result<usize> {
+    let root = global_dir.join("themes");
+    std::fs::create_dir_all(&root)?;
+    let mut seeded = 0;
+    for (file, contents) in BUNDLED_THEMES {
+        let target = root.join(file);
+        if !target.exists() {
+            std::fs::write(&target, contents)?;
+            seeded += 1;
+        }
+    }
+    Ok(seeded)
+}
+
+/// Seed the built-in `default.json` (back-compat wrapper).
 ///
 /// # Errors
 ///
 /// Returns [`std::io::Error`] when the write fails.
 pub fn seed_default(global_dir: &Path) -> std::io::Result<bool> {
-    let target = global_dir.join("themes").join("default.json");
-    if target.exists() {
-        return Ok(false);
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&target, DEFAULT_THEME_JSON)?;
-    Ok(true)
+    Ok(seed_bundled(global_dir)? > 0)
 }
 
 #[cfg(test)]
@@ -172,25 +194,39 @@ mod tests {
     #[test]
     fn seed_then_discover_round_trips() {
         let root = tempfile::tempdir().unwrap();
-        assert!(seed_default(root.path()).unwrap());
-        assert!(!seed_default(root.path()).unwrap());
+        assert_eq!(seed_bundled(root.path()).unwrap(), 2);
+        assert_eq!(seed_bundled(root.path()).unwrap(), 0);
         let report = discover(root.path());
         assert!(report.warnings.is_empty());
-        assert_eq!(report.themes.len(), 1);
+        assert_eq!(report.themes.len(), 2);
         assert!(report.themes[0].builtin);
+        assert!(
+            report
+                .themes
+                .iter()
+                .any(|theme| theme.id == "frosted-glass")
+        );
+    }
+
+    #[test]
+    fn embedded_frosted_glass_is_valid() {
+        let theme: Theme = serde_json::from_str(FROSTED_GLASS_THEME_JSON).unwrap();
+        assert_eq!(theme.id, "frosted-glass");
+        assert_eq!(theme.validation_error(), None);
+        assert!(theme.background.contains_key("dark"));
     }
 
     #[test]
     fn discover_reports_invalid_themes() {
         let root = tempfile::tempdir().unwrap();
-        seed_default(root.path()).unwrap();
+        seed_bundled(root.path()).unwrap();
         std::fs::write(
             root.path().join("themes").join("bad.json"),
             r#"{"id": "bad", "name": "Bad", "version": "1.0.0", "colors": {"light": {}, "dark": {}}}"#,
         )
         .unwrap();
         let report = discover(root.path());
-        assert_eq!(report.themes.len(), 1);
+        assert_eq!(report.themes.len(), 2);
         assert_eq!(report.warnings.len(), 1);
     }
 }

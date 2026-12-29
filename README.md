@@ -71,7 +71,7 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   automatic at a configurable threshold, manual via "Compact now".
 - **MCP** — stdio and Streamable HTTP servers surfaced as
   `mcp:<server>:<tool>`.
-- **Themes** — drop a JSON theme file into `<global-dir>/themes/` and switch it from Settings → General (design-token based, light/dark).
+- **Themes** — bundled `default` and `Dark Frosted Glass` themes; drop your own JSON theme file into `<global-dir>/themes/` and switch it from Settings → General (design-token based, light/dark).
 - **Thinking, approvals, ask-user, steer** — thinking cards with
   live elapsed times, collapsed approval cards with exact commands,
   pausing questions, and a Queue/Steer composer toggle.

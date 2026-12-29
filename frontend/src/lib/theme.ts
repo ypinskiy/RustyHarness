@@ -31,6 +31,19 @@ export function applyTheme(theme: Theme, mode: string): void {
   for (const [size, value] of Object.entries(theme.radius ?? {})) {
     root.style.setProperty(`--radius-${size}`, value);
   }
+  // Page background for themes with translucent surfaces
+  // (e.g. frosted glass); cleared for opaque themes.
+  const background = theme.background?.[isDarkPalette(mode) ? "dark" : "light"];
+  document.body.style.background = background ?? "";
   root.dataset.theme = theme.id;
   root.dataset.themeMode = mode;
+}
+
+function isDarkPalette(mode: string): boolean {
+  return (
+    mode === "dark" ||
+    (mode === "system" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches)
+  );
 }

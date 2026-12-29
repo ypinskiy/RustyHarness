@@ -1,0 +1,66 @@
+{
+  "id": "frosted-glass",
+  "name": "Dark Frosted Glass",
+  "version": "1.0.0",
+  "description": "Dark frosted glass: translucent icy panels over a deep aurora gradient, hairline highlights, and generous rounding. Dark palette is the hero; light palette is a pale frosted variant. See themes/frosted-glass.DESIGN.md.",
+  "colors": {
+    "light": {
+      "surface-1": "rgba(240, 247, 252, 0.88)",
+      "surface-2": "rgba(255, 255, 255, 0.66)",
+      "surface-3": "rgba(220, 235, 248, 0.78)",
+      "ink": "#0A1622",
+      "muted": "#4A647E",
+      "line": "rgba(90, 130, 170, 0.35)",
+      "accent": "#0284C7",
+      "on-accent": "#FFFFFF",
+      "success": "#047857",
+      "success-bg": "rgba(209, 250, 229, 0.80)",
+      "danger": "#BE123C",
+      "danger-bg": "rgba(255, 228, 230, 0.85)",
+      "warning": "#B45309",
+      "warning-bg": "rgba(254, 243, 199, 0.85)",
+      "info": "#1D4ED8",
+      "info-bg": "rgba(219, 234, 254, 0.85)"
+    },
+    "dark": {
+      "surface-1": "rgba(6, 10, 16, 0.88)",
+      "surface-2": "rgba(13, 22, 34, 0.72)",
+      "surface-3": "rgba(24, 38, 56, 0.78)",
+      "ink": "#EAF4FF",
+      "muted": "#9DB8D2",
+      "line": "rgba(165, 200, 235, 0.28)",
+      "accent": "#67E8F9",
+      "on-accent": "#05222B",
+      "success": "#5EEAD4",
+      "success-bg": "rgba(13, 84, 74, 0.55)",
+      "danger": "#FDA4AF",
+      "danger-bg": "rgba(127, 29, 29, 0.55)",
+      "warning": "#FCD34D",
+      "warning-bg": "rgba(120, 72, 8, 0.55)",
+      "info": "#93C5FD",
+      "info-bg": "rgba(30, 58, 138, 0.55)"
+    }
+  },
+  "background": {
+    "light": "radial-gradient(1200px 600px at 15% -10%, rgba(125, 211, 252, 0.35), transparent 60%), radial-gradient(1000px 500px at 90% 110%, rgba(94, 234, 212, 0.28), transparent 55%), linear-gradient(160deg, #EEF6FC 0%, #E2EEF9 55%, #DBEAF7 100%)",
+    "dark": "radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.28), transparent 60%), radial-gradient(1000px 500px at 90% 110%, rgba(45, 212, 191, 0.20), transparent 55%), linear-gradient(160deg, #05080D 0%, #081120 55%, #0A1424 100%)"
+  },
+  "typography": {
+    "font-family": "system-ui, -apple-system, 'Segoe UI', sans-serif",
+    "mono-family": "ui-monospace, 'Cascadia Code', Consolas, monospace",
+    "base-size": "14px"
+  },
+  "spacing": {
+    "unit": "4px"
+  },
+  "radius": {
+    "sm": "6px",
+    "md": "12px",
+    "lg": "20px"
+  },
+  "components": {
+    "button": { "radius": "md", "padding": "2px 12px" },
+    "card": { "radius": "md", "border": "line" },
+    "card-elevated": { "radius": "lg", "border": "line" }
+  }
+}
