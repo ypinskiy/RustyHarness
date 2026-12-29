@@ -245,6 +245,7 @@ mod tests {
     #[tokio::test]
     async fn run_captures_failure_and_timeout() {
         let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
         let failing = CheckCommand {
             program: "cmd".into(),
             args: vec!["/C".into(), "exit 3".into()],
