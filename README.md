@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="RustyHarness logo" width="256">
+</p>
+
 # RustyHarness
 
 A local-first AI coding assistant: a Tauri desktop app (Rust backend +
