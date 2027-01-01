@@ -1446,5 +1446,7 @@ lifecycle, and UI findings:
 Automated Rust and frontend checks, including a real Windows job-object
 integration test, pass. The frontend suite now has 74 passing tests and a
 successful production build; the rendered browser fallback also passed
-the Live Lighthouse accessibility audit (100). Live provider/GUI QA
-remains a manual release step.
+the Live Lighthouse accessibility audit (100). Cross-platform CI cleanup
+also fixes the Linux-only underscore-binding lint and removes a duplicate
+Unix test attribute, keeping the Rust gates green on Windows, macOS, and
+Linux. Live provider/GUI QA remains a manual release step.

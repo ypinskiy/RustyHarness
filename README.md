@@ -26,8 +26,9 @@ directory moves the whole installation.
 > hardening. The frontend remediation pass adds guarded async state,
 > confirmed stop/answer actions, accessible modal/tab behavior, responsive
 > layout, destructive-action confirmations, and lazy rendering optimizations;
-> 74 frontend tests and a production build pass. Live provider/GUI QA
-> remains a manual release step.
+> 74 frontend tests and a production build pass. Rust CI gates pass on
+> Windows, macOS, and Linux. Live provider/GUI QA remains a manual release
+> step.
 > Executable native or WASM extension runtimes are not included in the
 > current scope.
 
