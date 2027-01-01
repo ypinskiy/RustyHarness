@@ -1,6 +1,6 @@
 # RustyHarness — Plan
 
-> Status: **v1 implemented; latest security, lifecycle, and frontend UI remediation passes complete.**
+> Status: **v1 implemented; current release v0.2.0; latest security, lifecycle, and frontend UI remediation passes complete.**
 > The repository now contains the Tauri/Rust backend and React frontend
 > described below. This document records both the design and the current
 > behavior; `TODO.md` tracks implementation and manual QA. Future work and

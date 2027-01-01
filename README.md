@@ -14,7 +14,7 @@ extensions, and themes are plain files under one global directory
 (ADR 0013). No account, no telemetry, no cloud sync — copying that
 directory moves the whole installation.
 
-> **Current state:** the v1 desktop workflow is implemented, including
+> **Current state:** v0.2.0 is the current release; the v1 desktop workflow is implemented, including
 > session search/import, approval diff previews, workspace tool policies,
 > and model-aware token estimation. Automated Rust and frontend checks
 > pass. The static code review (see [PLAN §10](PLAN.md#10-code-review-current-pass))
