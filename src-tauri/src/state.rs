@@ -57,6 +57,12 @@ pub struct ToolView {
     pub version: String,
     pub builtin: Option<bool>,
     pub enabled: bool,
+    /// `None` inherits the global enabled setting.
+    pub workspace_enabled: Option<bool>,
+    /// `None` inherits the global auto-approve setting.
+    pub workspace_auto_approve: Option<bool>,
+    /// A bundled built-in whose folder is currently missing.
+    pub missing: bool,
 }
 
 /// Serializable settings (keys never leave the backend).

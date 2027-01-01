@@ -19,6 +19,7 @@ extensions = { path = "../extensions" }
 skills = { path = "../skills" }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tiktoken-rs = "0.6"
 tools = { path = "../tools" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -18,6 +18,7 @@ pub mod loop_;
 pub mod model;
 pub mod prompt;
 pub mod secrets;
+pub mod tokenizer;
 pub mod tool;
 
 pub use approval::{
@@ -33,7 +34,10 @@ pub use loop_::{
     Attachment, LoopConfig, LoopHooks, TurnInput, TurnOutcome, TurnStats, TurnStatus, run_turn,
 };
 pub use model::{Block, Message, MessageRole, ToolCallStatus};
-pub use prompt::{PromptSources, build_system_prompt, estimate_tokens, load_prompt_sources};
+pub use prompt::{
+    PromptSources, build_system_prompt, estimate_tokens, estimate_tokens_with, load_prompt_sources,
+};
+pub use tokenizer::{TokenizerKind, estimate_text_tokens};
 pub use tool::{
     LoadSkillTool, SkillProvider, SkillsProvider, Tool, ToolContext, ToolOutput, ToolRegistry,
 };

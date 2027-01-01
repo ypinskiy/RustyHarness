@@ -3,7 +3,11 @@
 //! round-trips, steer queue), run the loop, and persist the
 //! session after each turn.
 
-use std::{collections::VecDeque, path::PathBuf, sync::Arc};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use futures_util::StreamExt;
 
@@ -44,26 +48,43 @@ impl StreamReporter for ChannelReporter {
 pub struct AutoApproveApprover {
     backend: Arc<Backend>,
     channel: Channel<ApprovalPrompt>,
+    workspace_id: Uuid,
 }
 
 impl AutoApproveApprover {
     #[must_use]
-    pub fn new(backend: Arc<Backend>, channel: Channel<ApprovalPrompt>) -> Self {
-        Self { backend, channel }
+    pub fn new(
+        backend: Arc<Backend>,
+        channel: Channel<ApprovalPrompt>,
+        workspace_id: Uuid,
+    ) -> Self {
+        Self {
+            backend,
+            channel,
+            workspace_id,
+        }
     }
 }
 
 #[async_trait]
 impl Approver for AutoApproveApprover {
     async fn approve(&self, request: &ApprovalRequest) -> ApprovalDecision {
-        if self
+        let global_auto_approve = self
             .backend
             .config
             .lock()
             .unwrap()
             .general
-            .auto_approve_tools
-        {
+            .auto_approve_tools;
+        let workspace_auto_approve = self
+            .backend
+            .workspaces
+            .lock()
+            .unwrap()
+            .get(self.workspace_id)
+            .and_then(|entry| entry.tool_policies.get(&request.tool))
+            .and_then(|policy| policy.auto_approve);
+        if workspace_auto_approve.unwrap_or(global_auto_approve) {
             ApprovalDecision::Once
         } else {
             FrontendApprover::new(self.backend.clone(), self.channel.clone())
@@ -90,6 +111,54 @@ pub struct ApprovalPrompt {
     pub tool: String,
     pub args: serde_json::Value,
     pub side_effects: String,
+    pub diff: Option<String>,
+}
+
+fn preview_file_diff(workspace_root: &Path, request: &ApprovalRequest) -> Option<String> {
+    if request.tool != "write" && request.tool != "edit" {
+        return None;
+    }
+    let relative = request.args.get("path")?.as_str()?;
+    if Path::new(relative).is_absolute() {
+        return None;
+    }
+    let root = workspace_root.canonicalize().ok()?;
+    let candidate = root.join(relative);
+    let mut ancestor = candidate.as_path();
+    let canonical_ancestor = loop {
+        match ancestor.canonicalize() {
+            Ok(path) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor.parent()?;
+            }
+            Err(_) => return None,
+        }
+    };
+    if !canonical_ancestor.starts_with(&root) {
+        return None;
+    }
+    let before = match std::fs::read_to_string(&candidate) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let after = if request.tool == "write" {
+        request.args.get("content")?.as_str()?.to_string()
+    } else {
+        let old = request.args.get("old_text")?.as_str()?;
+        let new = request.args.get("new_text")?.as_str()?;
+        if before.matches(old).count() != 1 {
+            return None;
+        }
+        before.replacen(old, new, 1)
+    };
+    let diff = similar::TextDiff::from_lines(&before, &after);
+    Some(
+        diff.unified_diff()
+            .context_radius(3)
+            .header(&format!("a/{relative}"), &format!("b/{relative}"))
+            .to_string(),
+    )
 }
 
 #[async_trait]
@@ -102,11 +171,26 @@ impl Approver for FrontendApprover {
             pending.approvals.insert(id.clone(), tx);
             pending.active_approval = Some((id.clone(), request.clone()));
         }
+        let workspace_root = {
+            let active = self.backend.active.lock().unwrap();
+            active.workspace_id.and_then(|workspace_id| {
+                self.backend
+                    .workspaces
+                    .lock()
+                    .unwrap()
+                    .get(workspace_id)
+                    .map(|entry| entry.path.clone())
+            })
+        };
+        let diff = workspace_root
+            .as_deref()
+            .and_then(|root| preview_file_diff(root, request));
         let _ = self.channel.send(ApprovalPrompt {
             id,
             tool: request.tool.clone(),
             args: request.args.clone(),
             side_effects: format!("{:?}", request.side_effects),
+            diff,
         });
         match rx.await {
             Ok(decision) => decision,
@@ -188,6 +272,7 @@ pub async fn attempt_compaction(
 ) -> CompactionOutcome {
     let config = backend.config.lock().unwrap().clone();
     let settings = &config.compaction;
+    let tokenizer = harness_core::TokenizerKind::from_setting(&config.general.tokenizer, model);
     if !settings.enabled {
         return CompactionOutcome::NotNeeded { reason: "disabled" };
     }
@@ -205,7 +290,7 @@ pub async fn attempt_compaction(
     if !force {
         let window = effective_context_window(backend, provider_id, model);
         let threshold = window * usize::from(settings.trigger_percent) / 100;
-        if harness_core::estimate_tokens(history) < threshold {
+        if harness_core::estimate_tokens_with(history, tokenizer) < threshold {
             return CompactionOutcome::NotNeeded {
                 reason: "below threshold",
             };
@@ -225,7 +310,7 @@ pub async fn attempt_compaction(
         };
     };
     let started = std::time::Instant::now();
-    let tokens_before = harness_core::estimate_tokens(history);
+    let tokens_before = harness_core::estimate_tokens_with(history, tokenizer);
     let turn_count = plan
         .archive
         .iter()
@@ -307,7 +392,7 @@ pub async fn attempt_compaction(
     ));
     let keep_len = plan.keep.len();
     new_history.extend(plan.keep);
-    let tokens_after = harness_core::estimate_tokens(&new_history);
+    let tokens_after = harness_core::estimate_tokens_with(&new_history, tokenizer);
     let block_index = new_history.len() - keep_len - 1;
     if let Some(harness_core::Block::Compaction {
         tokens_after: slot, ..
@@ -671,12 +756,29 @@ pub async fn run_turn_task(
         file_cap,
     );
     let mut registry = harness_core::ToolRegistry::new();
-    if let Some(skill_registry) = sources.skill_registry.clone() {
+    let workspace_policies = backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .get(workspace_id)
+        .map(|entry| entry.tool_policies.clone())
+        .unwrap_or_default();
+    let load_skill_enabled = workspace_policies
+        .get("load_skill")
+        .and_then(|policy| policy.enabled)
+        .unwrap_or(true);
+    if load_skill_enabled && let Some(skill_registry) = sources.skill_registry.clone() {
         registry.register(Arc::new(harness_core::LoadSkillTool::new(Arc::new(
             harness_core::SkillsProvider(skill_registry),
         ))));
     }
-    registry.extend(backend.tools.lock().unwrap().build_registry());
+    registry.extend(
+        backend
+            .tools
+            .lock()
+            .unwrap()
+            .build_registry_with_policies(&workspace_policies),
+    );
 
     let archive_sink: Arc<std::sync::Mutex<Vec<Message>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -714,6 +816,7 @@ pub async fn run_turn_task(
         let mut input = TurnInput::new(user_text, model.clone());
         input.attachments = attachments;
         input.thinking = parse_thinking(&thinking);
+        input.tokenizer = harness_core::TokenizerKind::from_setting(&general.tokenizer, &model);
         let capabilities = effective_capabilities(&backend, &provider_id, &model);
         input.supports_tools = capabilities.supports_tools.unwrap_or(true);
         input.supports_reasoning = capabilities.supports_reasoning.unwrap_or(false);
@@ -722,6 +825,7 @@ pub async fn run_turn_task(
             &harness_core::SessionApprover::new(AutoApproveApprover::new(
                 backend.clone(),
                 approval_channel.clone(),
+                workspace_id,
             )),
             &registry,
             hooks,
@@ -761,5 +865,50 @@ pub async fn run_turn_task(
                 pending_text.push_back(queued);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tools::SideEffects;
+
+    fn request(tool: &str, args: serde_json::Value) -> ApprovalRequest {
+        ApprovalRequest {
+            tool: tool.to_string(),
+            args,
+            side_effects: SideEffects::Mutating,
+        }
+    }
+
+    #[test]
+    fn write_and_edit_previews_are_unified_diffs() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a.txt"), "old\n").unwrap();
+        let write = request(
+            "write",
+            serde_json::json!({"path": "a.txt", "content": "new\n"}),
+        );
+        let diff = preview_file_diff(root.path(), &write).unwrap();
+        assert!(diff.contains("-old"), "{diff}");
+        assert!(diff.contains("+new"), "{diff}");
+        let edit = request(
+            "edit",
+            serde_json::json!({"path": "a.txt", "old_text": "old", "new_text": "new"}),
+        );
+        assert!(preview_file_diff(root.path(), &edit).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_rejects_symlink_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+        let request = request(
+            "write",
+            serde_json::json!({"path": "link/secret.txt", "content": "bad"}),
+        );
+        assert!(preview_file_diff(root.path(), &request).is_none());
     }
 }

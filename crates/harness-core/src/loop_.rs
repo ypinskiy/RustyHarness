@@ -26,7 +26,7 @@ use crate::{
     cancellation::CancellationToken,
     hooks::{AskUserQuestion, CompactionAction, QuestionKind, VERIFICATION_FOLLOWUP},
     model::{Block, Message, MessageRole, ToolCallStatus},
-    prompt::{PromptSources, attachment_block_text, build_system_prompt, estimate_tokens},
+    prompt::{PromptSources, attachment_block_text, build_system_prompt},
     tool::{ToolContext, ToolOutput, ToolRegistry},
 };
 
@@ -65,6 +65,8 @@ pub struct TurnInput {
     /// previous permissive behavior; the desktop shell supplies probes.
     pub supports_tools: bool,
     pub supports_reasoning: bool,
+    /// BPE estimator used for fallback context/compaction estimates.
+    pub tokenizer: crate::tokenizer::TokenizerKind,
 }
 
 impl TurnInput {
@@ -78,6 +80,7 @@ impl TurnInput {
             thinking_style: ThinkingStyle::default(),
             supports_tools: true,
             supports_reasoning: true,
+            tokenizer: crate::tokenizer::TokenizerKind::Char,
         }
     }
 }
@@ -395,7 +398,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         }
         iterations += 1;
 
-        let estimated = estimate_tokens(history);
+        let estimated = crate::prompt::estimate_tokens_with(history, input.tokenizer);
         let compaction = tokio::select! {
             action = hooks.compaction.before_request(history, estimated) => Some(action),
             () = token.cancelled() => None,
@@ -845,8 +848,11 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         // No provider usage this turn: fall back to a labelled
         // estimate over the messages this turn produced (§3.24).
         stats.estimated = true;
-        stats.prompt_tokens =
-            u32::try_from(estimate_tokens(&history[history_before..])).unwrap_or(u32::MAX);
+        stats.prompt_tokens = u32::try_from(crate::prompt::estimate_tokens_with(
+            &history[history_before..],
+            input.tokenizer,
+        ))
+        .unwrap_or(u32::MAX);
     }
     stats.idle_ms = idle_ms;
     stats.active_ms = elapsed_ms(turn_started).saturating_sub(idle_ms);

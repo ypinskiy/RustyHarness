@@ -6,7 +6,15 @@ interface HeaderProps {
   providers: { id: string; name: string }[];
   providerId: string;
   onProviderChange: (id: string) => void;
-  models: { id: string }[];
+  models: {
+    id: string;
+    context_window?: number | null;
+    capabilities?: {
+      supports_tools?: boolean | null;
+      supports_reasoning?: boolean | null;
+      supports_vision?: boolean | null;
+    };
+  }[];
   model: string;
   onModelChange: (id: string) => void;
   thinking: string;
@@ -37,6 +45,7 @@ export default function Header({
   compactDisabled,
   lastCompaction,
 }: HeaderProps) {
+  const selectedModel = models.find((entry) => entry.id === model);
   return (
     <header className="flex items-center gap-3 border-b border-line px-4 py-2 border-line">
       <h1 className="text-lg font-semibold">RustyHarness</h1>
@@ -77,6 +86,15 @@ export default function Header({
           ))}
         </select>
       </label>
+      {selectedModel && (
+        <div aria-label="Model capabilities" className="flex flex-wrap gap-1 text-xs text-muted">
+          {selectedModel.context_window ? <span className="rounded bg-surface-2 px-1">{selectedModel.context_window} ctx</span> : null}
+          {selectedModel.capabilities?.supports_tools === true && <span className="rounded bg-surface-2 px-1">tools</span>}
+          {selectedModel.capabilities?.supports_reasoning === true && <span className="rounded bg-surface-2 px-1">reasoning</span>}
+          {selectedModel.capabilities?.supports_reasoning === false && <span className="rounded bg-surface-2 px-1">no reasoning</span>}
+          {selectedModel.capabilities?.supports_vision === true && <span className="rounded bg-surface-2 px-1">vision</span>}
+        </div>
+      )}
       <label className="flex items-center gap-1 text-sm">
         Thinking
         <select

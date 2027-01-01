@@ -142,6 +142,9 @@ export interface ToolView {
   version: string;
   builtin: boolean | null;
   enabled: boolean;
+  workspace_enabled?: boolean | null;
+  workspace_auto_approve?: boolean | null;
+  missing?: boolean;
 }
 
 export interface GeneralSettings {
@@ -157,6 +160,7 @@ export interface GeneralSettings {
   secret_detection: boolean;
   theme: string;
   theme_mode: string;
+  tokenizer: string;
   turn_cap: number;
   verification_tools: string[];
 }
@@ -259,6 +263,10 @@ export async function selectWorkspace(id: string): Promise<void> {
   return invoke("select_workspace", { id });
 }
 
+export async function renameWorkspace(id: string, name: string): Promise<void> {
+  return invoke("rename_workspace", { id, name });
+}
+
 export type ResumeWarning =
   | { kind: "version_changed"; tool: string; was: string; now: string }
   | { kind: "disabled"; tool: string }
@@ -270,6 +278,20 @@ export async function resumeWarnings(workspaceId: string, sessionId: string): Pr
 
 export async function listSessions(workspaceId: string): Promise<SessionView[]> {
   return invoke("list_sessions", { workspaceId });
+}
+
+export async function searchSessions(
+  workspaceId: string,
+  query: string,
+): Promise<SessionView[]> {
+  return invoke("search_sessions", { workspaceId, query });
+}
+
+export async function importSession(
+  workspaceId: string,
+  json: string,
+): Promise<SessionView> {
+  return invoke("import_session", { workspaceId, json });
 }
 
 export async function createSession(workspaceId: string): Promise<SessionView> {
@@ -355,12 +377,28 @@ export async function listThemes(): Promise<{ themes: Theme[]; warnings: string[
   return invoke("list_themes");
 }
 
-export async function listTools(): Promise<{ tools: ToolView[]; errors: string[] }> {
-  return invoke("list_tools");
+export async function listTools(
+  workspaceId?: string | null,
+): Promise<{ tools: ToolView[]; errors: string[] }> {
+  return invoke("list_tools", { workspaceId });
 }
 
 export async function setToolEnabled(name: string, enabled: boolean): Promise<void> {
   return invoke("set_tool_enabled", { name, enabled });
+}
+
+export async function setWorkspaceToolPolicy(
+  workspaceId: string,
+  name: string,
+  enabled: boolean | null,
+  autoApprove: boolean | null,
+): Promise<void> {
+  return invoke("set_workspace_tool_policy", {
+    workspaceId,
+    name,
+    enabled,
+    autoApprove,
+  });
 }
 
 export async function restoreBuiltinTool(id: string): Promise<void> {

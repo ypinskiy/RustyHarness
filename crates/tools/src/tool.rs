@@ -115,6 +115,12 @@ impl ToolRegistry {
         }
     }
 
+    /// Remove a tool from this run's registry. Global and
+    /// workspace policies are applied before execution.
+    pub fn remove(&mut self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.remove(name)
+    }
+
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.tools.get(name)

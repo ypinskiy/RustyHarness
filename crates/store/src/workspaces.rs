@@ -3,13 +3,23 @@
 //! assigned at first registration and never derived from the path,
 //! so renaming or moving a workspace keeps its sessions.
 
-use std::{path::PathBuf, time::SystemTime};
+use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::StoreError;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WorkspaceToolPolicy {
+    /// `None` inherits the global enabled setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// `None` inherits the global auto-approve setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_approve: Option<bool>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
@@ -19,6 +29,10 @@ pub struct WorkspaceEntry {
     /// Display name; defaults to the folder name, overridable.
     pub name: String,
     pub last_opened_at: DateTime<Utc>,
+    /// Per-workspace tool overrides. Missing entries inherit global
+    /// settings, so existing workspaces remain compatible.
+    #[serde(default)]
+    pub tool_policies: BTreeMap<String, WorkspaceToolPolicy>,
 }
 
 impl WorkspaceEntry {
@@ -35,6 +49,7 @@ impl WorkspaceEntry {
             path,
             name,
             last_opened_at: Utc::now(),
+            tool_policies: BTreeMap::new(),
         }
     }
 }
@@ -121,6 +136,29 @@ impl WorkspaceRegistry {
         self.save()
     }
 
+    /// Set or clear one workspace tool policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the workspace is unknown or the
+    /// registry cannot be written.
+    pub fn set_tool_policy(
+        &mut self,
+        id: Uuid,
+        tool: &str,
+        policy: WorkspaceToolPolicy,
+    ) -> Result<(), StoreError> {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return Err(StoreError::WorkspaceNotFound(id.to_string()));
+        };
+        if policy.enabled.is_none() && policy.auto_approve.is_none() {
+            entry.tool_policies.remove(tool);
+        } else {
+            entry.tool_policies.insert(tool.to_string(), policy);
+        }
+        self.save()
+    }
+
     /// Remove a workspace from the registry. Session files are
     /// left untouched (deleting the registry entry is not a
     /// data deletion).
@@ -201,6 +239,28 @@ mod tests {
         registry.rename(id, "Renamed").unwrap();
         let reloaded = WorkspaceRegistry::load(file).unwrap();
         assert_eq!(reloaded.get(id).unwrap().name, "Renamed");
+    }
+
+    #[test]
+    fn tool_policies_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("workspaces.json");
+        let mut registry = WorkspaceRegistry::load(file.clone()).unwrap();
+        let id = registry.add("/ws/one").unwrap().id;
+        registry
+            .set_tool_policy(
+                id,
+                "shell",
+                WorkspaceToolPolicy {
+                    enabled: Some(false),
+                    auto_approve: Some(true),
+                },
+            )
+            .unwrap();
+        let reloaded = WorkspaceRegistry::load(file).unwrap();
+        let policy = reloaded.get(id).unwrap().tool_policies["shell"].clone();
+        assert_eq!(policy.enabled, Some(false));
+        assert_eq!(policy.auto_approve, Some(true));
     }
 
     #[test]

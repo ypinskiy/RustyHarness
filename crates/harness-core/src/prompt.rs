@@ -250,6 +250,34 @@ pub fn estimate_tokens(messages: &[crate::model::Message]) -> usize {
     chars.div_ceil(4)
 }
 
+/// Estimate tokens with the selected BPE tokenizer. The legacy
+/// character estimator remains available for models without a known
+/// BPE mapping and for deterministic headless tests.
+#[must_use]
+pub fn estimate_tokens_with(
+    messages: &[crate::model::Message],
+    kind: crate::tokenizer::TokenizerKind,
+) -> usize {
+    if kind == crate::tokenizer::TokenizerKind::Char {
+        return estimate_tokens(messages);
+    }
+    let mut text = String::new();
+    for block in messages.iter().flat_map(|message| &message.blocks) {
+        let fragment = match block {
+            crate::model::Block::Text { text, .. }
+            | crate::model::Block::Thinking { text, .. }
+            | crate::model::Block::Compaction { text, .. } => text.clone(),
+            crate::model::Block::ToolCall { args, .. } => args.to_string(),
+            crate::model::Block::ToolResult { content, .. } => content.clone(),
+        };
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&fragment);
+    }
+    crate::tokenizer::estimate_text_tokens(&text, kind)
+}
+
 /// Render an attachment into a text block for the user message.
 #[must_use]
 pub fn attachment_block_text(name: &str, content: &str) -> String {

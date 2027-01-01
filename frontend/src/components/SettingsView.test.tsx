@@ -23,6 +23,7 @@ const settingsFixture = {
     secret_detection: true,
     theme: "default",
     theme_mode: "system",
+    tokenizer: "auto",
     turn_cap: 25,
     verification_tools: [],
   },

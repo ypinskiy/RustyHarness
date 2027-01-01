@@ -76,6 +76,8 @@ pub fn run() {
             commands::remove_workspace,
             commands::select_workspace,
             commands::list_sessions,
+            commands::search_sessions,
+            commands::import_session,
             commands::create_session,
             commands::load_session,
             commands::rename_session,
@@ -98,6 +100,7 @@ pub fn run() {
             commands::set_settings,
             commands::list_tools,
             commands::set_tool_enabled,
+            commands::set_workspace_tool_policy,
             commands::restore_builtin_tool,
             commands::list_skills,
             commands::set_skill_enabled,
@@ -126,6 +129,7 @@ pub fn run() {
             commands::git_status,
             commands::git_diff,
             commands::undo_last_turn,
+            commands::count_tokens,
             commands::context_window,
         ])
         .run(tauri::generate_context!())

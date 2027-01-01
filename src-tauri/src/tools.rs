@@ -36,6 +36,10 @@ pub struct ToolState {
     pub disabled: HashSet<String>,
     /// Output truncation for tool results (Settings → General).
     pub truncation: tools::TruncationConfig,
+    /// Bundled built-ins whose folders have been deleted.
+    pub missing_builtins: Vec<ToolView>,
+    /// Source used to rediscover deleted built-ins while Settings is open.
+    pub builtin_source: Option<PathBuf>,
 }
 
 impl ToolState {
@@ -44,12 +48,27 @@ impl ToolState {
         Self::default()
     }
 
-    /// Build the registry for one run, honoring the disabled set.
+    /// Build the registry for one run, honoring the global disabled set.
     #[must_use]
     pub fn build_registry(&self) -> ToolRegistry {
+        self.build_registry_with_policies(&std::collections::BTreeMap::new())
+    }
+
+    /// Build a run registry with workspace overrides. An explicit
+    /// workspace `enabled` value wins over the global setting.
+    #[must_use]
+    pub fn build_registry_with_policies(
+        &self,
+        policies: &std::collections::BTreeMap<String, store::WorkspaceToolPolicy>,
+    ) -> ToolRegistry {
         let mut registry = ToolRegistry::new();
         for loaded in &self.folder.loaded {
-            if !self.disabled.contains(&loaded.manifest.name) {
+            let name = &loaded.manifest.name;
+            let enabled = policies
+                .get(name)
+                .and_then(|policy| policy.enabled)
+                .unwrap_or(!self.disabled.contains(name));
+            if enabled {
                 registry.register(Arc::new(
                     tools::SubprocessTool::new(
                         loaded.manifest.clone(),
@@ -61,7 +80,11 @@ impl ToolState {
         }
         for spec in &self.mcp_tools {
             let name = format!("mcp:{}:{}", spec.server_id, spec.definition.name);
-            if !self.disabled.contains(&name) {
+            let enabled = policies
+                .get(&name)
+                .and_then(|policy| policy.enabled)
+                .unwrap_or(!self.disabled.contains(&name));
+            if enabled {
                 registry.register(Arc::new(
                     mcp::McpTool::new(
                         &spec.server_id,
@@ -74,6 +97,14 @@ impl ToolState {
             }
         }
         registry
+    }
+
+    /// Refresh the missing-built-in list after a folder is deleted or
+    /// restored outside the running process.
+    pub fn refresh_missing_builtins(&mut self, tools_dir: &Path) {
+        if let Some(source) = self.builtin_source.as_deref() {
+            self.missing_builtins = missing_builtins(source, tools_dir);
+        }
     }
 
     #[must_use]
@@ -92,6 +123,9 @@ impl ToolState {
                 version: loaded.manifest.version.clone(),
                 builtin: Some(loaded.manifest.builtin),
                 enabled: !self.disabled.contains(name),
+                workspace_enabled: None,
+                workspace_auto_approve: None,
+                missing: false,
             });
         }
         for spec in &self.mcp_tools {
@@ -108,8 +142,12 @@ impl ToolState {
                 version: spec.version.clone(),
                 builtin: None,
                 enabled: !self.disabled.contains(&name),
+                workspace_enabled: None,
+                workspace_auto_approve: None,
+                missing: false,
             });
         }
+        views.extend(self.missing_builtins.iter().cloned());
         views
     }
 }
@@ -149,6 +187,42 @@ pub fn builtin_source_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
     if dev.is_dir() { Some(dev) } else { None }
 }
 
+fn missing_builtins(source: &Path, tools_dir: &Path) -> Vec<ToolView> {
+    let mut missing = Vec::new();
+    let Ok(entries) = std::fs::read_dir(source) else {
+        return missing;
+    };
+    for entry in entries.flatten() {
+        let folder = entry.path();
+        let Ok(text) = std::fs::read_to_string(folder.join("tool.json")) else {
+            continue;
+        };
+        let Ok(manifest) = tools::ToolManifest::parse(&text) else {
+            continue;
+        };
+        if tools_dir.join(&manifest.id).exists() {
+            continue;
+        }
+        missing.push(ToolView {
+            name: manifest.name,
+            description: manifest.description,
+            args_schema: manifest.args_schema,
+            side_effects: match manifest.side_effects {
+                SideEffects::ReadOnly => "read-only".to_string(),
+                SideEffects::Mutating => "mutating".to_string(),
+            },
+            version: manifest.version,
+            builtin: Some(true),
+            enabled: false,
+            workspace_enabled: None,
+            workspace_auto_approve: None,
+            missing: true,
+        });
+    }
+    missing.sort_by(|a, b| a.name.cmp(&b.name));
+    missing
+}
+
 /// Build a truncation config from the General output cap (0 =
 /// the crate default).
 #[must_use]
@@ -170,14 +244,16 @@ pub async fn load(
         disabled: load_disabled(global_dir),
         ..ToolState::empty()
     };
-    if let Some(source) = builtin_source_dir(resource_dir)
-        && let Err(err) = tools::seed_tools(
-            &source,
-            &global_dir.join("tools"),
-            env!("CARGO_PKG_VERSION"),
-        )
+    let source = builtin_source_dir(resource_dir);
+    state.builtin_source = source.clone();
+    if let Some(source) = source.as_deref()
+        && let Err(err) =
+            tools::seed_tools(source, &global_dir.join("tools"), env!("CARGO_PKG_VERSION"))
     {
         state.errors.push(format!("seeding built-in tools: {err}"));
+    }
+    if let Some(source) = source.as_deref() {
+        state.missing_builtins = missing_builtins(source, &global_dir.join("tools"));
     }
     state.folder = tools::discover(&global_dir.join("tools"));
     for error in &state.folder.errors {

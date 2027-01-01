@@ -32,6 +32,10 @@ import {
   loadSession,
   pickFolder,
   selectWorkspace,
+  renameWorkspace,
+  renameSession,
+  searchSessions,
+  importSession,
   type ModelInfo,
   type ProviderView,
   type Session,
@@ -47,6 +51,7 @@ interface ApprovalPrompt {
   tool: string;
   args: unknown;
   side_effects: string;
+  diff?: string | null;
 }
 
 export default function App(): React.JSX.Element {
@@ -68,6 +73,7 @@ export default function App(): React.JSX.Element {
   const [projectContent, setProjectContent] = useState<string | null>(null);
   const [todoContent, setTodoContent] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<string | null>(null);
+  const [lastAttachments, setLastAttachments] = useState<Attachment[]>([]);
   const [showSettings, setShowSettings] = useState(false);
   const [resumeAlerts, setResumeAlerts] = useState<ResumeWarning[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -77,6 +83,9 @@ export default function App(): React.JSX.Element {
   const [diffText, setDiffText] = useState("");
   const [diffStaged, setDiffStaged] = useState(false);
   const [contextWindow, setContextWindow] = useState<number | null>(null);
+  const [usedTokens, setUsedTokens] = useState(0);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<SessionView[] | null>(null);
 
   const refreshGitStatus = useCallback(async (wsId: string) => {
     try {
@@ -226,6 +235,7 @@ export default function App(): React.JSX.Element {
         return;
       }
       setLastSent(text);
+      setLastAttachments(attachments);
       const channel = new Channel<StreamEvent>();
       channel.onmessage = (event) => {
         setStream((current) => reduceStream(current, event));
@@ -265,6 +275,8 @@ export default function App(): React.JSX.Element {
   const handleSelectWorkspace = useCallback(
     async (id: string) => {
       await invoke("cancel_run");
+      setSessionQuery("");
+      setSearchResults(null);
       setWorkspaceId(id);
       await selectWorkspace(id);
       void refreshGitStatus(id);
@@ -277,6 +289,70 @@ export default function App(): React.JSX.Element {
       }
     },
     [openSession, refreshSessions],
+  );
+
+  const handleRenameWorkspace = useCallback(
+    async (id: string, name: string) => {
+      try {
+        await renameWorkspace(id, name);
+        await refreshWorkspaces();
+        setStatus(`Workspace renamed to ${name}`);
+      } catch (error) {
+        setStatus(`Could not rename workspace: ${String(error)}`);
+      }
+    },
+    [refreshWorkspaces],
+  );
+
+  const handleRenameSession = useCallback(
+    async (id: string, title: string) => {
+      if (!workspaceId) return;
+      try {
+        await renameSession(workspaceId, id, title);
+        await refreshSessions(workspaceId);
+        if (sessionId === id) {
+          setSession((current) => (current ? { ...current, title } : current));
+        }
+        setStatus(`Session renamed to ${title}`);
+      } catch (error) {
+        setStatus(`Could not rename session: ${String(error)}`);
+      }
+    },
+    [refreshSessions, sessionId, workspaceId],
+  );
+
+  const handleSearchSessions = useCallback(
+    async (query: string) => {
+      setSessionQuery(query);
+      if (!workspaceId) return;
+      if (!query.trim()) {
+        setSearchResults(null);
+        return;
+      }
+      try {
+        setSearchResults(await searchSessions(workspaceId, query));
+      } catch (error) {
+        setStatus(`Session search failed: ${String(error)}`);
+      }
+    },
+    [workspaceId],
+  );
+
+  const handleImportSession = useCallback(
+    async (json: string) => {
+      if (!workspaceId) return;
+      try {
+        const imported = await importSession(workspaceId, json);
+        await refreshSessions(workspaceId);
+        setSessionQuery("");
+        setSearchResults(null);
+        await openSession(workspaceId, imported.id);
+        setStatus(`Imported session ${imported.title}`);
+      } catch (error) {
+        setStatus(`Could not import session: ${String(error)}`);
+      }
+    },
+    [openSession, refreshSessions, workspaceId],
   );
 
   const handleNewSession = useCallback(async () => {
@@ -360,7 +436,7 @@ export default function App(): React.JSX.Element {
     .flatMap((message) => message.blocks)
     .find((block) => block.type === "compaction");
 
-  const usedTokens = stream.messages.reduce(
+  const estimatedUsedTokens = stream.messages.reduce(
     (sum, message) =>
       sum +
       message.blocks.reduce((inner, block) => {
@@ -372,6 +448,19 @@ export default function App(): React.JSX.Element {
       }, 0),
     0,
   );
+
+  useEffect(() => {
+    if (!model || !("__TAURI_INTERNALS__" in window)) {
+      setUsedTokens(estimatedUsedTokens);
+      return;
+    }
+    const timeout = window.setTimeout(() => {
+      void invoke<number>("count_tokens", { messages: stream.messages, model })
+        .then(setUsedTokens)
+        .catch(() => setUsedTokens(estimatedUsedTokens));
+    }, 100);
+    return () => window.clearTimeout(timeout);
+  }, [estimatedUsedTokens, model, stream.messages]);
 
   return (
     <div className="flex h-screen flex-col">
@@ -440,7 +529,7 @@ export default function App(): React.JSX.Element {
         <Sidebar
           workspaces={workspaces}
           selectedWorkspaceId={workspaceId}
-          sessions={sessions}
+          sessions={searchResults ?? sessions}
           selectedSessionId={sessionId}
           onSelectWorkspace={(id) => void handleSelectWorkspace(id)}
           onAddWorkspace={async () => {
@@ -457,6 +546,8 @@ export default function App(): React.JSX.Element {
           onNewSession={() => void handleNewSession()}
           onSelectSession={(id) => {
             if (workspaceId) {
+              setSessionQuery("");
+              setSearchResults(null);
               void invoke("cancel_run").then(() => openSession(workspaceId, id));
             }
           }}
@@ -465,6 +556,11 @@ export default function App(): React.JSX.Element {
               void deleteSession(workspaceId, id).then(() => refreshSessions(workspaceId));
             }
           }}
+          onRenameWorkspace={(id, name) => void handleRenameWorkspace(id, name)}
+          onRenameSession={(id, title) => void handleRenameSession(id, title)}
+          onSearchSessions={(query) => void handleSearchSessions(query)}
+          onImportSession={(json) => void handleImportSession(json)}
+          searchQuery={sessionQuery}
           stats={
             session
               ? `${session.stats.turn_count} turns \u00b7 \u2191 ${session.stats.prompt_tokens} \u2193 ${session.stats.completion_tokens} \u00b7 active ${(session.stats.active_ms / 1000).toFixed(0)}s`
@@ -527,7 +623,7 @@ export default function App(): React.JSX.Element {
               {lastSent && (
                 <button
                   type="button"
-                  onClick={() => void handleSend(lastSent, [])}
+                  onClick={() => void handleSend(lastSent, lastAttachments)}
                   className="mt-1 rounded bg-danger px-3 py-1 text-sm font-semibold text-on-accent"
                 >
                   Retry

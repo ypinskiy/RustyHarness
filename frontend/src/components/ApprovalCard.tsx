@@ -6,6 +6,7 @@ export interface ApprovalPrompt {
   tool: string;
   args: unknown;
   side_effects: string;
+  diff?: string | null;
 }
 
 /** Approval as a collapsed card (PLAN §3.20, ADR 0014): name,
@@ -35,6 +36,12 @@ export default function ApprovalCard({
           <strong>{prompt.tool}</strong> ({prompt.side_effects}) — approve?
           <Elapsed startedAt={requestedAt} liveLabel="Waiting" />
         </summary>
+        {prompt.diff && (
+          <div className="mt-2">
+            <p className="text-xs font-semibold">Proposed diff</p>
+            <pre className="mt-1 max-h-64 overflow-auto rounded bg-surface-2 p-2 text-xs">{prompt.diff}</pre>
+          </div>
+        )}
         <pre className="mt-2 overflow-auto text-xs">{JSON.stringify(prompt.args, null, 2)}</pre>
       </details>
       <div className="mt-2 flex gap-2">

@@ -165,6 +165,24 @@ pub fn export_markdown(session: &Session, workspace_name: &str) -> String {
             out.push('\n');
         }
     }
+    if !session.archived_messages.is_empty() {
+        out.push_str("\n## Archived messages\n\n");
+        for message in &session.archived_messages {
+            match message.role {
+                MessageRole::User => out.push_str(&format!(
+                    "## Archived user ({})\n\n",
+                    message.created_at.to_rfc3339()
+                )),
+                MessageRole::Assistant => out.push_str("## Archived assistant\n\n"),
+                MessageRole::Tool => out.push_str("## Archived tool result\n\n"),
+                MessageRole::System => out.push_str("## Archived system\n\n"),
+            }
+            for block in &message.blocks {
+                markdown_block(block, &mut out);
+                out.push('\n');
+            }
+        }
+    }
     out
 }
 
@@ -284,6 +302,7 @@ mod tests {
         assert!(md.contains("read (1.0.0)"));
         assert!(md.contains("_(1.0s)_"), "thinking elapsed under block");
         assert!(md.contains("_(0.0s)_"), "tool elapsed present");
+        assert!(md.contains("archived question"));
     }
 
     #[test]

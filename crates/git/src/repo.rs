@@ -106,28 +106,26 @@ impl GitRepo for Git2Repo {
         let head = repo.head().ok();
         let branch = head
             .as_ref()
-            .and_then(|h| h.shorthand().map(str::to_string));
-        let (ahead, behind) = match &head {
-            Some(head) => match head
-                .shorthand()
-                .and_then(|name| {
-                    repo.branch_upstream_name(&format!("refs/heads/{name}"))
-                        .ok()
-                })
-                .and_then(|buf| buf.as_str().map(str::to_string))
-            {
-                Some(upstream) => {
-                    let (Ok(local), Ok(remote)) = (
-                        repo.revparse_single("HEAD"),
-                        repo.revparse_single(&upstream),
-                    ) else {
-                        return Err(GitError::Operation("resolving HEAD/upstream".into()));
-                    };
-                    repo.graph_ahead_behind(local.id(), remote.id())
-                        .unwrap_or((0, 0))
-                }
-                None => (0, 0),
-            },
+            .and_then(|h| h.shorthand().ok().map(str::to_string));
+        let upstream = head
+            .as_ref()
+            .and_then(|head| {
+                let name = head.shorthand().ok()?;
+                repo.branch_upstream_name(&format!("refs/heads/{name}"))
+                    .ok()
+            })
+            .and_then(|buf| buf.as_str().map(str::to_string).ok());
+        let (ahead, behind) = match upstream {
+            Some(upstream) => {
+                let (Ok(local), Ok(remote)) = (
+                    repo.revparse_single("HEAD"),
+                    repo.revparse_single(&upstream),
+                ) else {
+                    return Err(GitError::Operation("resolving HEAD/upstream".into()));
+                };
+                repo.graph_ahead_behind(local.id(), remote.id())
+                    .unwrap_or((0, 0))
+            }
             None => (0, 0),
         };
         let mut opts = git2::StatusOptions::new();
@@ -142,7 +140,7 @@ impl GitRepo for Git2Repo {
             ..RepoStatus::default()
         };
         for entry in statuses.iter() {
-            let Some(file) = entry.path() else { continue };
+            let Ok(file) = entry.path() else { continue };
             let flags = entry.status();
             let staged = flags.contains(git2::Status::INDEX_NEW)
                 || flags.contains(git2::Status::INDEX_MODIFIED)
@@ -179,7 +177,7 @@ impl GitRepo for Git2Repo {
     fn diff(&self, path: &Path, file: &str, staged: bool) -> Result<String> {
         let repo = Self::open(path)?;
         let mut opts = git2::DiffOptions::new();
-        opts.pathspec(file);
+        opts.pathspec(file)?;
         let diff = if staged {
             let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
             match head {

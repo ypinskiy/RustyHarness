@@ -356,6 +356,28 @@ impl SessionStore {
         sessions
     }
 
+    /// Search titles and transcript content, including archived
+    /// messages. Results retain the normal newest-first ordering.
+    #[must_use]
+    pub fn search(&self, workspace_id: Uuid, query: &str) -> Vec<Session> {
+        let needle = query.to_lowercase();
+        self.list(workspace_id)
+            .into_iter()
+            .filter(|session| {
+                needle.is_empty()
+                    || session.title.to_lowercase().contains(&needle)
+                    || session
+                        .messages
+                        .iter()
+                        .chain(&session.archived_messages)
+                        .any(|message| {
+                            serde_json::to_string(message)
+                                .is_ok_and(|text| text.to_lowercase().contains(&needle))
+                        })
+            })
+            .collect()
+    }
+
     /// Delete a session file.
     ///
     /// # Errors
@@ -465,6 +487,22 @@ mod tests {
         let listed = store.list(older.workspace_id);
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].id, newer.id);
+    }
+
+    #[test]
+    fn search_covers_titles_and_archived_content() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(root.path());
+        let mut session = sample_session();
+        session.title = "Database migration".into();
+        session.archived_messages.push(Message::new(
+            MessageRole::User,
+            vec![Block::text("needle in archived text")],
+        ));
+        store.save(&session).unwrap();
+        assert_eq!(store.search(session.workspace_id, "migration").len(), 1);
+        assert_eq!(store.search(session.workspace_id, "archived text").len(), 1);
+        assert_eq!(store.search(session.workspace_id, "not present").len(), 0);
     }
 
     #[test]

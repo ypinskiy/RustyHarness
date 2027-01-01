@@ -154,6 +154,57 @@ pub fn list_sessions(
         .collect())
 }
 
+fn session_view(session: &store::Session) -> SessionView {
+    SessionView {
+        id: session.id.to_string(),
+        workspace_id: session.workspace_id.to_string(),
+        title: session.title.clone(),
+        updated_at: session.updated_at.to_rfc3339(),
+        turn_count: session.stats.turn_count,
+    }
+}
+
+#[tauri::command]
+pub fn search_sessions(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    query: String,
+) -> Result<Vec<SessionView>, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    Ok(backend
+        .sessions
+        .search(workspace_id, &query)
+        .iter()
+        .map(session_view)
+        .collect())
+}
+
+/// Import a full JSON session export into a workspace. A fresh session
+/// id is always assigned so importing the same file twice is safe.
+#[tauri::command]
+pub fn import_session(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    json: String,
+) -> Result<SessionView, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let mut imported: store::Session =
+        serde_json::from_str(&json).map_err(|e| format!("invalid session JSON: {e}"))?;
+    imported.id = Uuid::new_v4();
+    imported.workspace_id = workspace_id;
+    imported.schema_version = store::SCHEMA_VERSION;
+    imported.created_at = chrono::Utc::now();
+    imported.updated_at = imported.created_at;
+    if imported.title.trim().is_empty() {
+        imported.title = "Imported session".to_string();
+    }
+    backend
+        .sessions
+        .save(&imported)
+        .map_err(|e| e.to_string())?;
+    Ok(session_view(&imported))
+}
+
 #[tauri::command]
 pub fn create_session(
     backend: State<'_, Arc<Backend>>,
@@ -1160,6 +1211,10 @@ pub fn save_model_override(
     store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
 }
 
+fn default_tokenizer_input() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Deserialize)]
 #[allow(clippy::struct_field_names)]
 pub struct GeneralInput {
@@ -1187,6 +1242,8 @@ pub struct GeneralInput {
     pub theme: String,
     #[serde(default)]
     pub theme_mode: String,
+    #[serde(default = "default_tokenizer_input")]
+    pub tokenizer: String,
     #[serde(default)]
     pub turn_cap: usize,
     #[serde(default)]
@@ -1216,6 +1273,7 @@ pub fn set_settings(
     updated.secret_detection = general.secret_detection;
     updated.theme = general.theme;
     updated.theme_mode = general.theme_mode;
+    updated.tokenizer = general.tokenizer;
     updated.turn_cap = general.turn_cap.max(1);
     updated.verification_tools = general.verification_tools;
     let truncation_cap = updated.output_truncation_cap;
@@ -1238,10 +1296,36 @@ pub struct ToolsView {
 }
 
 #[tauri::command]
-pub fn list_tools(backend: State<'_, Arc<Backend>>) -> ToolsView {
-    let state = backend.tools.lock().unwrap();
+pub fn list_tools(backend: State<'_, Arc<Backend>>, workspace_id: Option<String>) -> ToolsView {
+    let policies = workspace_id
+        .and_then(|id| Uuid::parse_str(&id).ok())
+        .and_then(|id| {
+            backend
+                .workspaces
+                .lock()
+                .unwrap()
+                .get(id)
+                .map(|entry| entry.tool_policies.clone())
+        })
+        .unwrap_or_default();
+    let mut state = backend.tools.lock().unwrap();
+    state.folder = tools::discover(&backend.global_dir.join("tools"));
+    state.provenance = state
+        .folder
+        .loaded
+        .iter()
+        .map(|loaded| (loaded.manifest.name.clone(), Some(loaded.manifest.builtin)))
+        .collect();
+    state.refresh_missing_builtins(&backend.global_dir.join("tools"));
+    let mut tools = state.list();
+    for tool in &mut tools {
+        if let Some(policy) = policies.get(&tool.name) {
+            tool.workspace_enabled = policy.enabled;
+            tool.workspace_auto_approve = policy.auto_approve;
+        }
+    }
     ToolsView {
-        tools: state.list(),
+        tools,
         errors: state.errors.clone(),
     }
 }
@@ -1250,6 +1334,30 @@ pub fn list_tools(backend: State<'_, Arc<Backend>>) -> ToolsView {
 pub fn set_tool_enabled(backend: State<'_, Arc<Backend>>, name: String, enabled: bool) {
     let mut state = backend.tools.lock().unwrap();
     crate::tools::set_enabled(&backend.global_dir, &mut state, &name, enabled);
+}
+
+#[tauri::command]
+pub fn set_workspace_tool_policy(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    name: String,
+    enabled: Option<bool>,
+    auto_approve: Option<bool>,
+) -> Result<(), String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .set_tool_policy(
+            workspace_id,
+            &name,
+            store::WorkspaceToolPolicy {
+                enabled,
+                auto_approve,
+            },
+        )
+        .map_err(|e| e.to_string())
 }
 
 /// MCP server view (PLAN §3.31). Health is the launch-time
@@ -1336,7 +1444,14 @@ pub fn open_tools_folder(backend: State<'_, Arc<Backend>>) -> Result<(), String>
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
             .arg(&path)
@@ -1413,7 +1528,17 @@ pub fn restore_builtin_tool(
     id: String,
 ) -> Result<(), String> {
     let resource_dir = app.path().resource_dir().ok();
-    crate::tools::restore_builtin(&backend.global_dir, resource_dir.as_deref(), &id)
+    crate::tools::restore_builtin(&backend.global_dir, resource_dir.as_deref(), &id)?;
+    let mut state = backend.tools.lock().unwrap();
+    state.folder = tools::discover(&backend.global_dir.join("tools"));
+    state.provenance = state
+        .folder
+        .loaded
+        .iter()
+        .map(|loaded| (loaded.manifest.name.clone(), Some(loaded.manifest.builtin)))
+        .collect();
+    state.missing_builtins.retain(|tool| tool.name != id);
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -1486,6 +1611,17 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
             tauri_plugin_dialog::FilePath::Path(p) => Some(p.display().to_string()),
             tauri_plugin_dialog::FilePath::Url(_) => None,
         })
+}
+
+#[tauri::command]
+pub fn count_tokens(
+    backend: State<'_, Arc<Backend>>,
+    messages: Vec<harness_core::Message>,
+    model: String,
+) -> usize {
+    let setting = backend.config.lock().unwrap().general.tokenizer.clone();
+    let tokenizer = harness_core::TokenizerKind::from_setting(&setting, &model);
+    harness_core::estimate_tokens_with(&messages, tokenizer)
 }
 
 #[tauri::command]

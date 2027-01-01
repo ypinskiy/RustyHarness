@@ -20,6 +20,11 @@ describe("Sidebar", () => {
         onNewSession={vi.fn()}
         onSelectSession={onSelectSession}
         onDeleteSession={vi.fn()}
+        onRenameWorkspace={vi.fn()}
+        onRenameSession={vi.fn()}
+        onSearchSessions={vi.fn()}
+        onImportSession={vi.fn()}
+        searchQuery=""
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "beta" }));
@@ -27,5 +32,31 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: "First" }));
     expect(onSelectSession).toHaveBeenCalledWith("s1");
     expect(screen.getByRole("button", { name: "alpha" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("forwards session search queries", () => {
+    const onSearchSessions = vi.fn();
+    render(
+      <Sidebar
+        workspaces={[]}
+        selectedWorkspaceId={null}
+        sessions={[]}
+        selectedSessionId={null}
+        onSelectWorkspace={vi.fn()}
+        onAddWorkspace={vi.fn()}
+        onNewSession={vi.fn()}
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onRenameWorkspace={vi.fn()}
+        onRenameSession={vi.fn()}
+        onSearchSessions={onSearchSessions}
+        onImportSession={vi.fn()}
+        searchQuery=""
+      />,
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), {
+      target: { value: "migration" },
+    });
+    expect(onSearchSessions).toHaveBeenCalledWith("migration");
   });
 });

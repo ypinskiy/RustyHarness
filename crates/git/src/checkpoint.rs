@@ -245,7 +245,7 @@ fn capture_git(workspace: &Path, dir: &Path) -> Result<CheckpointKind> {
     let statuses = repo.statuses(Some(&mut opts))?;
     let mut untracked = Vec::new();
     for entry in statuses.iter() {
-        let Some(rel) = entry.path() else { continue };
+        let Ok(rel) = entry.path() else { continue };
         if entry.status().contains(git2::Status::WT_NEW) {
             let absolute = workspace.join(rel);
             if std::fs::symlink_metadata(&absolute)

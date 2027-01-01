@@ -67,6 +67,9 @@ pub struct GeneralSettings {
     /// Theme mode: `"system"`, `"light"`, or `"dark"`.
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    /// Token estimator: `auto`, `cl100k_base`, `o200k_base`, or `char`.
+    #[serde(default = "default_tokenizer")]
+    pub tokenizer: String,
     /// Max loop iterations per turn (PLAN §3.19 gate).
     #[serde(default = "default_turn_cap")]
     pub turn_cap: usize,
@@ -90,6 +93,7 @@ impl Default for GeneralSettings {
             secret_detection: true,
             theme: default_theme(),
             theme_mode: default_theme_mode(),
+            tokenizer: default_tokenizer(),
             turn_cap: default_turn_cap(),
             verification_tools: Vec::new(),
         }
@@ -110,6 +114,10 @@ fn default_theme() -> String {
 
 fn default_theme_mode() -> String {
     "system".to_string()
+}
+
+fn default_tokenizer() -> String {
+    "auto".to_string()
 }
 
 fn default_turn_cap() -> usize {
@@ -556,6 +564,7 @@ mod tests {
                 secret_detection: false,
                 theme: "forest".into(),
                 theme_mode: "dark".into(),
+                tokenizer: "o200k_base".into(),
                 turn_cap: 12,
                 verification_tools: vec!["cargo_test".into(), "pytest".into()],
             },

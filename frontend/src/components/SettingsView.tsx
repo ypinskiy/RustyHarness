@@ -24,6 +24,7 @@ import {
   setMcpEnabled,
   setSettings,
   setToolEnabled,
+  setWorkspaceToolPolicy,
   testConnection,
   type CompactionSettings,
   type DiagnosticsSettings,
@@ -39,6 +40,28 @@ import {
 
 
 type Tab = "providers" | "tools" | "skills" | "compaction" | "mcp" | "extensions" | "diagnostics" | "general";
+
+function parseKeyValues(text: string): Record<string, string> {
+  return Object.fromEntries(
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .map((line) => {
+        const separator = line.indexOf("=");
+        return separator < 0
+          ? [line, ""]
+          : [line.slice(0, separator).trim(), line.slice(separator + 1).trim()];
+      })
+      .filter(([key]) => Boolean(key)),
+  );
+}
+
+function keyValuesText(values: Record<string, string>): string {
+  return Object.entries(values)
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+}
 
 interface SettingsViewProps {
   onClose: () => void;
@@ -145,7 +168,7 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
       {tab === "providers" && (
         <ProvidersTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
       )}
-      {tab === "tools" && <ToolsTab />}
+      {tab === "tools" && <ToolsTab workspaceId={workspaceId} />}
       {tab === "skills" && <SkillsTab workspaceId={workspaceId} />}
       {tab === "compaction" && (
         <CompactionTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
@@ -331,6 +354,14 @@ function ProvidersTab({
           <label className="block text-sm">API key {editing?.has_key && "(masked — leave blank to keep)"}
             <input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKeyValue(e.target.value)} placeholder="••••••••" className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
+          <label className="block text-sm">Custom headers (KEY=VALUE, one per line)
+            <textarea
+              value={keyValuesText(form.headers)}
+              onChange={(e) => setForm({ ...form, headers: parseKeyValues(e.target.value) })}
+              rows={3}
+              className="mt-1 block w-full rounded border px-2 py-1 font-mono text-xs border-line bg-surface-1"
+            />
+          </label>
           <div className="flex gap-2">
             <button type="button" onClick={() => void doFetchModels()} className="rounded border px-3 py-1 text-sm border-line">
               Fetch models
@@ -504,12 +535,25 @@ function ModelOverrides({
   );
 }
 
-function ToolsTab() {
+function ToolsTab({ workspaceId }: { workspaceId?: string | null }) {
   const [tools, setTools] = useState<ToolView[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
-  useEffect(() => {
-    void listTools().then((view) => { setTools(view.tools); setErrors(view.errors); });
-  }, []);
+  const reload = () =>
+    void listTools(workspaceId).then((view) => {
+      setTools(view.tools);
+      setErrors(view.errors);
+    });
+  useEffect(reload, [workspaceId]);
+  const updatePolicy = (
+    tool: ToolView,
+    field: "enabled" | "auto_approve",
+    value: boolean | null,
+  ) => {
+    if (!workspaceId) return;
+    const enabled = field === "enabled" ? value : tool.workspace_enabled ?? null;
+    const autoApprove = field === "auto_approve" ? value : tool.workspace_auto_approve ?? null;
+    void setWorkspaceToolPolicy(workspaceId, tool.name, enabled, autoApprove).then(reload);
+  };
   return (
     <div>
       <p role="alert" className="mb-3 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
@@ -538,10 +582,38 @@ function ToolsTab() {
               />
               Enabled
             </label>
-            {tool.builtin && !tool.enabled && (
+            <label className="flex items-center gap-1 text-xs">
+              Workspace
+              <select
+                aria-label={`${tool.name} workspace enabled`}
+                disabled={!workspaceId}
+                value={tool.workspace_enabled === null || tool.workspace_enabled === undefined ? "inherit" : String(tool.workspace_enabled)}
+                onChange={(e) => updatePolicy(tool, "enabled", e.target.value === "inherit" ? null : e.target.value === "true")}
+                className="rounded border px-1 py-0.5 border-line bg-surface-1"
+              >
+                <option value="inherit">Inherit</option>
+                <option value="true">Enabled</option>
+                <option value="false">Disabled</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1 text-xs">
+              Approval
+              <select
+                aria-label={`${tool.name} workspace approval`}
+                disabled={!workspaceId}
+                value={tool.workspace_auto_approve === null || tool.workspace_auto_approve === undefined ? "inherit" : String(tool.workspace_auto_approve)}
+                onChange={(e) => updatePolicy(tool, "auto_approve", e.target.value === "inherit" ? null : e.target.value === "true")}
+                className="rounded border px-1 py-0.5 border-line bg-surface-1"
+              >
+                <option value="inherit">Inherit</option>
+                <option value="true">Auto-approve</option>
+                <option value="false">Ask</option>
+              </select>
+            </label>
+            {tool.missing && (
               <button
                 type="button"
-                onClick={() => void restoreBuiltinTool(tool.name).then(() => void listTools().then((view) => setTools(view.tools)))}
+                onClick={() => void restoreBuiltinTool(tool.name).then(reload)}
                 className="rounded border px-2 py-0.5 text-xs border-line"
               >
                 Restore built-in
@@ -635,6 +707,9 @@ function McpTab() {
   const [command, setCommand] = useState("");
   const [args, setArgs] = useState("");
   const [url, setUrl] = useState("");
+  const [envText, setEnvText] = useState("");
+  const [headersText, setHeadersText] = useState("");
+  const [editing, setEditing] = useState(false);
 
   const reload = () => void listMcpServers().then(setServers);
   useEffect(reload, []);
@@ -644,16 +719,30 @@ function McpTab() {
       transport,
       command: transport === "stdio" ? command || null : null,
       args: transport === "stdio" ? args.split(/\s+/).filter(Boolean) : [],
-      env: {},
+      env: transport === "stdio" ? parseKeyValues(envText) : {},
       url: transport === "http" ? url || null : null,
-      headers: {},
+      headers: transport === "http" ? parseKeyValues(headersText) : {},
       enabled: true,
     });
     setId("");
     setCommand("");
     setArgs("");
     setUrl("");
+    setEnvText("");
+    setHeadersText("");
+    setEditing(false);
     reload();
+  };
+
+  const startEdit = (server: McpServerView) => {
+    setEditing(true);
+    setId(server.id);
+    setTransport(server.config.transport);
+    setCommand(server.config.command ?? "");
+    setArgs(server.config.args.join(" "));
+    setUrl(server.config.url ?? "");
+    setEnvText(keyValuesText(server.config.env));
+    setHeadersText(keyValuesText(server.config.headers));
   };
 
   return (
@@ -682,6 +771,9 @@ function McpTab() {
                 />
                 Enabled
               </label>
+              <button type="button" onClick={() => startEdit(server)} className="rounded border px-2 py-0.5 text-xs border-line">
+                Edit
+              </button>
               <button type="button" onClick={() => void deleteMcpServer(server.id).then(reload)} className="rounded border px-2 py-0.5 text-xs border-line">
                 Delete
               </button>
@@ -713,9 +805,25 @@ function McpTab() {
             <input value={url} onChange={(e) => setUrl(e.target.value)} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
           </label>
         )}
-        <button type="submit" className="rounded bg-accent px-3 py-1 text-sm text-on-accent">
-          Add server
-        </button>
+        {transport === "stdio" ? (
+          <label className="block text-sm">Environment (KEY=VALUE, one per line)
+            <textarea value={envText} onChange={(e) => setEnvText(e.target.value)} rows={3} className="mt-1 block w-full rounded border px-2 py-1 font-mono text-xs border-line bg-surface-1" />
+          </label>
+        ) : (
+          <label className="block text-sm">Headers (KEY=VALUE, one per line)
+            <textarea value={headersText} onChange={(e) => setHeadersText(e.target.value)} rows={3} className="mt-1 block w-full rounded border px-2 py-1 font-mono text-xs border-line bg-surface-1" />
+          </label>
+        )}
+        <div className="flex gap-2">
+          <button type="submit" className="rounded bg-accent px-3 py-1 text-sm text-on-accent">
+            {editing ? "Save server" : "Add server"}
+          </button>
+          {editing && (
+            <button type="button" onClick={() => { setEditing(false); setId(""); }} className="rounded border px-3 py-1 text-sm border-line">
+              Cancel
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );
@@ -875,7 +983,7 @@ function GeneralTab({
       {label}
     </label>
   );
-  const select = (label: string, key: "thinking_card_default" | "steer_default" | "theme_mode" | "default_thinking", options: [string, string][]) => (
+  const select = (label: string, key: "thinking_card_default" | "steer_default" | "theme_mode" | "default_thinking" | "tokenizer", options: [string, string][]) => (
     <label className="block text-sm">
       {label}
       <select value={form[key] ?? ""} onChange={(e) => setForm({ ...form, [key]: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
@@ -906,6 +1014,7 @@ function GeneralTab({
       </label>
       {select("Default thinking", "default_thinking", [["", "(none)"], ["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["max", "Max"]])}
       {toggle("Auto-approve tools", "auto_approve_tools")}
+      {select("Tokenizer", "tokenizer", [["auto", "Auto (model-aware BPE)"], ["cl100k_base", "cl100k_base"], ["o200k_base", "o200k_base"], ["char", "Characters / 4 (fallback)"]])}
       {numberField("Turn cap (loop iterations)", "turn_cap")}
       <label className="block text-sm">Verification tools (comma-separated)
         <input value={form.verification_tools.join(", ")} onChange={(e) => setForm({ ...form, verification_tools: e.target.value.split(",").map((entry) => entry.trim()).filter(Boolean) })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />

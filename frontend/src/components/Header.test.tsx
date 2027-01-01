@@ -22,4 +22,28 @@ describe("Header", () => {
     expect(screen.getByRole("option", { name: "(select a model)" })).toBeInTheDocument();
     expect(screen.getByLabelText("Model")).toHaveValue("");
   });
+
+  it("shows capabilities for the selected model", () => {
+    render(
+      <Header
+        providers={[{ id: "openai", name: "OpenAI" }]}
+        providerId="openai"
+        onProviderChange={vi.fn()}
+        models={[{
+          id: "gpt-4o",
+          context_window: 128000,
+          capabilities: { supports_tools: true, supports_reasoning: true, supports_vision: true },
+        }]}
+        model="gpt-4o"
+        onModelChange={vi.fn()}
+        thinking="medium"
+        onThinkingChange={vi.fn()}
+        context={null}
+      />,
+    );
+    expect(screen.getByLabelText("Model capabilities")).toHaveTextContent("128000 ctx");
+    expect(screen.getByLabelText("Model capabilities")).toHaveTextContent("tools");
+    expect(screen.getByLabelText("Model capabilities")).toHaveTextContent("reasoning");
+    expect(screen.getByLabelText("Model capabilities")).toHaveTextContent("vision");
+  });
 });

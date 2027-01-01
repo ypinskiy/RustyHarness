@@ -24,4 +24,4 @@ pub use paths::{GlobalPaths, WorkspacePaths};
 pub use session::{
     ResumeWarning, SCHEMA_VERSION, Session, SessionStats, SessionStore, TurnRecord, resume_warnings,
 };
-pub use workspaces::{WorkspaceEntry, WorkspaceRegistry};
+pub use workspaces::{WorkspaceEntry, WorkspaceRegistry, WorkspaceToolPolicy};
