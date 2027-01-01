@@ -106,6 +106,15 @@ impl ToolRegistry {
         true
     }
 
+    /// Add tools without replacing existing registrations. This is useful
+    /// for installing harness-internal tools before user/MCP tools so the
+    /// internal names remain reserved.
+    pub fn extend(&mut self, other: ToolRegistry) {
+        for (name, tool) in other.tools {
+            self.tools.entry(name).or_insert(tool);
+        }
+    }
+
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.tools.get(name)

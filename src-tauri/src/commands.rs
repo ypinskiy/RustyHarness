@@ -62,11 +62,14 @@ pub fn add_workspace(
     backend: State<'_, Arc<Backend>>,
     path: String,
 ) -> Result<WorkspaceView, String> {
-    let mut workspaces = backend.workspaces.lock().unwrap();
-    let entry = workspaces
-        .add(PathBuf::from(&path))
-        .map_err(|e| e.to_string())?
-        .clone();
+    let entry = {
+        let mut workspaces = backend.workspaces.lock().unwrap();
+        workspaces
+            .add(PathBuf::from(&path))
+            .map_err(|e| e.to_string())?
+            .clone()
+    };
+    skills::seed_project_files(&entry.path).map_err(|e| e.to_string())?;
     Ok(WorkspaceView {
         id: entry.id.to_string(),
         path: entry.path.display().to_string(),
@@ -121,6 +124,7 @@ pub fn select_workspace(
         .touch(id)
         .map_err(|e| e.to_string())?;
     if let Some(path) = path {
+        skills::seed_project_files(&path).map_err(|e| e.to_string())?;
         backend.restart_watcher(&app, &path);
     }
     Ok(())
@@ -347,6 +351,7 @@ pub fn send_message(
         .map(|entry| entry.path.clone())
         .ok_or("workspace not registered")?;
     let token = CancellationToken::new();
+    let run_id = Uuid::new_v4();
     {
         let mut active = backend.active.lock().unwrap();
         if let Some(previous) = active.token.take() {
@@ -354,13 +359,20 @@ pub fn send_message(
         }
         active.workspace_id = Some(workspace_id);
         active.session_id = Some(session_id);
+        active.run_id = Some(run_id);
         active.token = Some(token.clone());
         active.queued.clear();
         active.steer.clear();
     }
+    {
+        let mut pending = backend.pending.lock().unwrap();
+        pending.clear_all();
+        pending.run_id = Some(run_id);
+    }
     let backend = backend.inner().clone();
     tauri::async_runtime::spawn(crate::run::run_turn_task(
         backend,
+        run_id,
         session_id,
         workspace_id,
         workspace_root,
@@ -379,20 +391,50 @@ pub fn send_message(
 
 #[tauri::command]
 pub fn cancel_run(backend: State<'_, Arc<Backend>>) {
-    if let Some(token) = backend.active.lock().unwrap().token.take() {
+    let token = {
+        let mut active = backend.active.lock().unwrap();
+        let token = active.token.take();
+        active.run_id = None;
+        active.workspace_id = None;
+        active.session_id = None;
+        active.queued.clear();
+        active.steer.clear();
+        token
+    };
+    if let Some(token) = token {
         token.cancel();
     }
-    backend.pending.lock().unwrap().clear_all();
+    let mut pending = backend.pending.lock().unwrap();
+    pending.clear_all();
+    pending.run_id = None;
 }
 
 #[tauri::command]
-pub fn enqueue_message(backend: State<'_, Arc<Backend>>, text: String) {
-    backend.active.lock().unwrap().queued.push_back(text);
+pub fn enqueue_message(
+    backend: State<'_, Arc<Backend>>,
+    text: String,
+    attachments: Vec<harness_core::Attachment>,
+) {
+    backend
+        .active
+        .lock()
+        .unwrap()
+        .queued
+        .push_back(harness_core::hooks::SteerMessage { text, attachments });
 }
 
 #[tauri::command]
-pub fn steer_message(backend: State<'_, Arc<Backend>>, text: String) {
-    backend.active.lock().unwrap().steer.push_back(text);
+pub fn steer_message(
+    backend: State<'_, Arc<Backend>>,
+    text: String,
+    attachments: Vec<harness_core::Attachment>,
+) {
+    backend
+        .active
+        .lock()
+        .unwrap()
+        .steer
+        .push_back(harness_core::hooks::SteerMessage { text, attachments });
 }
 
 #[tauri::command]
@@ -459,42 +501,41 @@ pub fn list_files(
     else {
         return err("workspace not registered");
     };
+    let root = workspace.path.canonicalize().map_err(|e| e.to_string())?;
     let needle = query.to_ascii_lowercase();
     let mut matches = Vec::new();
-    let mut stack = vec![workspace.path.clone()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    let mut builder = ignore::WalkBuilder::new(&root);
+    builder
+        .standard_filters(true)
+        .hidden(false)
+        .follow_links(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            !matches!(name.as_ref(), ".git" | "node_modules" | "target")
+                && !entry.file_type().is_some_and(|kind| kind.is_symlink())
+        });
+    for result in builder.build() {
+        let Ok(entry) = result else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            if name == ".git" || name == "node_modules" || name == "target" {
-                continue;
-            }
-            if path.is_dir() {
-                if !name.starts_with('.') {
-                    stack.push(path);
-                }
-            } else if path.is_file() {
-                let relative = path
-                    .strip_prefix(&workspace.path)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if needle.is_empty() || relative.to_ascii_lowercase().contains(&needle) {
-                    matches.push(relative);
-                }
-            }
-            if matches.len() >= 50 {
-                break;
-            }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(path) = entry.path().canonicalize() else {
+            continue;
+        };
+        if !path.starts_with(&root) {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if needle.is_empty() || relative.to_ascii_lowercase().contains(&needle) {
+            matches.push(relative);
         }
         if matches.len() >= 50 {
             break;
@@ -502,6 +543,39 @@ pub fn list_files(
     }
     matches.sort();
     Ok(matches)
+}
+
+/// Read one text attachment from the selected workspace. The path is
+/// canonicalized before reading, and both size and UTF-8/binary checks are
+/// enforced at the trust boundary.
+#[tauri::command]
+pub fn read_attachment(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    path: String,
+) -> Result<String, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let workspace = backend
+        .workspaces
+        .lock()
+        .unwrap()
+        .get(workspace_id)
+        .cloned()
+        .ok_or("workspace not registered")?;
+    let root = workspace.path.canonicalize().map_err(|e| e.to_string())?;
+    let target = root.join(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !target.starts_with(&root) {
+        return err("path escapes workspace");
+    }
+    let metadata = std::fs::metadata(&target).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > 1_000_000 {
+        return err("attachment must be a text file no larger than 1 MB");
+    }
+    let bytes = std::fs::read(&target).map_err(|e| e.to_string())?;
+    if bytes.contains(&0) {
+        return err("binary attachments are not supported");
+    }
+    String::from_utf8(bytes).map_err(|_| "attachment is not valid UTF-8 text".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -560,42 +634,58 @@ pub fn list_tree(
     else {
         return err("workspace not registered");
     };
-    let root = workspace.path.join(&path);
-    if !root.starts_with(&workspace.path) {
+    let workspace_root = workspace.path.canonicalize().map_err(|e| e.to_string())?;
+    let root = workspace_root
+        .join(&path)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !root.starts_with(&workspace_root) {
         return err("path escapes workspace");
     }
-    let mut ignored: Vec<String> = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(workspace.path.join(".gitignore")) {
-        for line in text.lines() {
-            let line = line.trim();
-            if !line.is_empty() && !line.starts_with('#') {
-                ignored.push(line.trim_end_matches('/').to_string());
-            }
-        }
-    }
+    let relative_depth = root
+        .strip_prefix(&workspace_root)
+        .map_err(|e| e.to_string())?
+        .components()
+        .count();
+    let mut builder = ignore::WalkBuilder::new(&workspace_root);
+    builder
+        .max_depth(Some(relative_depth + 1))
+        .standard_filters(true)
+        .hidden(false)
+        .follow_links(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            !matches!(name.as_ref(), ".git" | "node_modules" | "target")
+                && !entry.file_type().is_some_and(|kind| kind.is_symlink())
+        });
     let mut entries: Vec<TreeEntry> = Vec::new();
-    let Ok(read_dir) = std::fs::read_dir(&root) else {
-        return err("directory not found");
-    };
-    for entry in read_dir.flatten() {
+    for result in builder.build() {
+        let Ok(entry) = result else {
+            continue;
+        };
+        if entry.depth() == 0 || entry.path().parent() != Some(root.as_path()) {
+            continue;
+        }
+        let Some(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(name.as_str(), ".git" | "node_modules" | "target") {
-            continue;
-        }
-        if ignored.contains(&name) {
-            continue;
-        }
-        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
         let relative = entry
             .path()
-            .strip_prefix(&workspace.path)
-            .unwrap_or(&entry.path())
+            .strip_prefix(&workspace_root)
+            .map_err(|e| e.to_string())?
             .to_string_lossy()
             .replace('\\', "/");
         entries.push(TreeEntry {
             name,
             path: relative,
-            is_dir,
+            is_dir: kind.is_dir(),
         });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
@@ -746,9 +836,11 @@ pub fn undo_last_turn(
     let root = backend.global_dir.join("checkpoints");
     let report = git::restore_latest(&workspace, &root, &session_id.to_string())
         .map_err(|e| e.to_string())?;
-    if !report.refused()
-        && let Ok(mut session) = backend.sessions.load(workspace_id, session_id)
-    {
+    if !report.refused() {
+        let mut session = backend
+            .sessions
+            .load(workspace_id, session_id)
+            .map_err(|e| e.to_string())?;
         session.messages.push(harness_core::Message::new(
             harness_core::MessageRole::System,
             vec![harness_core::Block::text(format!(
@@ -757,7 +849,7 @@ pub fn undo_last_turn(
             ))],
         ));
         session.updated_at = chrono::Utc::now();
-        let _ = backend.sessions.save(&session);
+        backend.sessions.save(&session).map_err(|e| e.to_string())?;
     }
     Ok(UndoView {
         restored: report.restored,
@@ -781,6 +873,7 @@ pub fn list_providers(backend: State<'_, Arc<Backend>>) -> Vec<ProviderView> {
             name: provider.name.clone(),
             base_url: provider.base_url.clone(),
             default_model: provider.default_model.clone(),
+            thinking_style: provider.thinking_style.clone(),
             headers: provider.headers.clone(),
             has_key: provider.api_key_fallback.is_some()
                 || store::load_api_key(
@@ -859,8 +952,11 @@ fn provider_from_input(
 }
 
 #[tauri::command]
-pub async fn fetch_models(input: ProviderInput) -> Result<Vec<provider::ModelInfo>, String> {
-    let client = provider_from_input(&input, None)?;
+pub async fn fetch_models(
+    input: ProviderInput,
+    api_key: Option<String>,
+) -> Result<Vec<provider::ModelInfo>, String> {
+    let client = provider_from_input(&input, api_key)?;
     provider::ChatProvider::list_models(&client)
         .await
         .map_err(|e| e.to_string())
@@ -874,9 +970,9 @@ pub struct ConnectionTest {
 }
 
 #[tauri::command]
-pub async fn test_connection(input: ProviderInput) -> ConnectionTest {
+pub async fn test_connection(input: ProviderInput, api_key: Option<String>) -> ConnectionTest {
     let attempt = async {
-        let client = provider_from_input(&input, None)?;
+        let client = provider_from_input(&input, api_key)?;
         let models = provider::ChatProvider::list_models(&client)
             .await
             .map_err(|e| e.to_string())?;
@@ -928,6 +1024,7 @@ pub fn duplicate_provider(
         name: display_name,
         base_url: source.base_url,
         default_model: source.default_model,
+        thinking_style: source.thinking_style.clone(),
         headers: source.headers.clone(),
         has_key: false,
     })
@@ -983,12 +1080,18 @@ pub async fn list_models(
         .await
         .map_err(|e| e.to_string())?;
     for model in &models {
-        if let Some(window) = model.context_window {
+        let key = format!("{provider_id}:{}", model.id);
+        backend
+            .model_capabilities
+            .lock()
+            .unwrap()
+            .insert(key.clone(), model.capabilities.clone());
+        if let Some(window) = model.capabilities.context_window {
             backend
                 .context_windows
                 .lock()
                 .unwrap()
-                .insert(format!("{provider_id}:{}", model.id), window as usize);
+                .insert(key, window as usize);
         }
     }
     Ok(models)
@@ -1009,6 +1112,7 @@ pub fn get_settings(backend: State<'_, Arc<Backend>>) -> SettingsView {
                 name: provider.name.clone(),
                 base_url: provider.base_url.clone(),
                 default_model: provider.default_model.clone(),
+                thinking_style: provider.thinking_style.clone(),
                 headers: provider.headers.clone(),
                 has_key: provider.api_key_fallback.is_some()
                     || store::load_api_key(
@@ -1389,11 +1493,6 @@ pub fn context_window(
     backend: State<'_, Arc<Backend>>,
     provider_id: String,
     model: String,
-) -> Option<usize> {
-    backend
-        .context_windows
-        .lock()
-        .unwrap()
-        .get(&format!("{provider_id}:{model}"))
-        .copied()
+) -> usize {
+    crate::run::effective_context_window(&backend, &provider_id, &model)
 }

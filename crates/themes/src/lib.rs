@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(seed_bundled(root.path()).unwrap(), 2);
         assert_eq!(seed_bundled(root.path()).unwrap(), 0);
         let report = discover(root.path());
-        assert!(report.warnings.is_empty());
+        assert_eq!(report.warnings.len(), 0);
         assert_eq!(report.themes.len(), 2);
         assert!(report.themes[0].builtin);
         assert!(

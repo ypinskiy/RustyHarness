@@ -11,6 +11,7 @@ function setup(running = false) {
     onSteer: vi.fn(),
     onDequeue: vi.fn(),
     onPickFiles: vi.fn().mockResolvedValue(["src/main.rs"]),
+    onAttachFile: vi.fn(),
   };
   render(<Composer {...props} />);
   return props;
@@ -33,7 +34,7 @@ describe("Composer", () => {
     const textarea = screen.getByLabelText("Message");
     fireEvent.change(textarea, { target: { value: "later" } });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(props.onEnqueue).toHaveBeenCalledWith("later");
+    expect(props.onEnqueue).toHaveBeenCalledWith("later", []);
     expect(screen.getByLabelText("Queued messages")).toHaveTextContent("queued: later");
   });
 
@@ -43,6 +44,6 @@ describe("Composer", () => {
     const textarea = screen.getByLabelText("Message");
     fireEvent.change(textarea, { target: { value: "steer now" } });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(props.onSteer).toHaveBeenCalledWith("steer now");
+    expect(props.onSteer).toHaveBeenCalledWith("steer now", []);
   });
 });

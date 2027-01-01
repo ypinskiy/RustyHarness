@@ -103,6 +103,7 @@ pub fn run() {
             commands::set_skill_enabled,
             commands::pick_folder,
             commands::list_files,
+            commands::read_attachment,
             commands::read_project_file,
             commands::fetch_models,
             commands::test_connection,

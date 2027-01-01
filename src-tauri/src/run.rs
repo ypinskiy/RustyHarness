@@ -188,7 +188,7 @@ pub async fn attempt_compaction(
 ) -> CompactionOutcome {
     let config = backend.config.lock().unwrap().clone();
     let settings = &config.compaction;
-    if !settings.enabled && !force {
+    if !settings.enabled {
         return CompactionOutcome::NotNeeded { reason: "disabled" };
     }
     let keep = usize::from(settings.keep_last_turns).max(1);
@@ -203,15 +203,7 @@ pub async fn attempt_compaction(
         };
     };
     if !force {
-        let probed = backend
-            .context_windows
-            .lock()
-            .unwrap()
-            .get(&format!("{provider_id}:{model}"))
-            .copied()
-            .map(|w| u32::try_from(w).unwrap_or(u32::MAX));
-        let window =
-            harness_core::compaction::resolve_window(probed, config.general.context_size_cap);
+        let window = effective_context_window(backend, provider_id, model);
         let threshold = window * usize::from(settings.trigger_percent) / 100;
         if harness_core::estimate_tokens(history) < threshold {
             return CompactionOutcome::NotNeeded {
@@ -343,7 +335,7 @@ pub struct CompactionHookImpl {
     provider_id: String,
     model: String,
     archive_sink: Arc<std::sync::Mutex<Vec<Message>>>,
-    in_flight: std::sync::Mutex<bool>,
+    in_flight: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -353,10 +345,12 @@ impl harness_core::hooks::CompactionHook for CompactionHookImpl {
         messages: &mut Vec<Message>,
         _estimated_tokens: usize,
     ) -> harness_core::hooks::CompactionAction {
-        if *self.in_flight.lock().unwrap() {
+        if self
+            .in_flight
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             return harness_core::hooks::CompactionAction::NotNeeded;
         }
-        *self.in_flight.lock().unwrap() = true;
         let outcome = attempt_compaction(
             &self.backend,
             messages,
@@ -365,7 +359,8 @@ impl harness_core::hooks::CompactionHook for CompactionHookImpl {
             false,
         )
         .await;
-        *self.in_flight.lock().unwrap() = false;
+        self.in_flight
+            .store(false, std::sync::atomic::Ordering::Release);
         match outcome {
             CompactionOutcome::Compacted {
                 new_history,
@@ -395,6 +390,7 @@ pub struct CheckpointCapture {
     backend: Arc<Backend>,
     session_id: Uuid,
     turn: usize,
+    checkpoint_dir: std::sync::Mutex<Option<PathBuf>>,
 }
 
 #[async_trait]
@@ -408,7 +404,7 @@ impl harness_core::hooks::CheckpointHook for CheckpointCapture {
             .unwrap()
             .general
             .checkpoint_retention;
-        if let Err(err) = git::capture_with_retention(
+        match git::capture_with_retention(
             workspace_root,
             &root,
             &self.session_id.to_string(),
@@ -419,7 +415,24 @@ impl harness_core::hooks::CheckpointHook for CheckpointCapture {
                 retention
             },
         ) {
-            tracing::warn!("checkpoint capture failed: {err}");
+            Ok(checkpoint) => {
+                *self.checkpoint_dir.lock().unwrap() =
+                    Some(root.join(self.session_id.to_string()).join(checkpoint.id));
+            }
+            Err(err) => tracing::warn!("checkpoint capture failed: {err}"),
+        }
+    }
+
+    async fn after_turn(&self, workspace_root: &std::path::Path) {
+        let dir = self.checkpoint_dir.lock().unwrap().clone();
+        let Some(dir) = dir else {
+            return;
+        };
+        if dir.join("post/manifest.json").exists() {
+            return;
+        }
+        if let Err(err) = git::finalize_checkpoint(workspace_root, &dir) {
+            tracing::warn!("checkpoint finalization failed: {err}");
         }
     }
 }
@@ -449,7 +462,7 @@ impl harness_core::hooks::DiagnosticsHook for DiagnosticsRunner {
             git::detect(workspace_root)?
         };
         match git::run(workspace_root, &command, settings.timeout_seconds).await {
-            Ok(result) => result.failure_text(),
+            Ok(result) => result.failure_text_with_warnings(settings.include_warnings),
             Err(err) => Some(format!("[Diagnostics error] {err}")),
         }
     }
@@ -459,17 +472,16 @@ impl harness_core::hooks::DiagnosticsHook for DiagnosticsRunner {
 /// tool batches.
 pub struct QueueSteer {
     backend: Arc<Backend>,
+    run_id: Uuid,
 }
 
 impl SteerSource for QueueSteer {
-    fn poll_steer(&self) -> Vec<String> {
-        self.backend
-            .active
-            .lock()
-            .unwrap()
-            .steer
-            .drain(..)
-            .collect()
+    fn poll_steer(&self) -> Vec<harness_core::hooks::SteerMessage> {
+        let mut active = self.backend.active.lock().unwrap();
+        if active.run_id != Some(self.run_id) {
+            return Vec::new();
+        }
+        active.steer.drain(..).collect()
     }
 }
 
@@ -521,13 +533,94 @@ fn build_provider(backend: &Backend, provider_id: &str) -> Option<OpenAiCompatib
     .ok()
 }
 
+fn capability_key(provider_id: &str, model: &str) -> String {
+    format!("{provider_id}:{model}")
+}
+
+/// Return probed capabilities with the user's per-model overrides applied.
+pub fn effective_capabilities(
+    backend: &Backend,
+    provider_id: &str,
+    model: &str,
+) -> provider::ModelCapabilities {
+    let key = capability_key(provider_id, model);
+    let stored = backend
+        .model_capabilities
+        .lock()
+        .unwrap()
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let overrides = backend
+        .config
+        .lock()
+        .unwrap()
+        .model_overrides
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let info = provider::ModelInfo {
+        id: model.to_string(),
+        context_window: stored.context_window,
+        capabilities: stored,
+    };
+    provider::apply_overrides(&info, &overrides).capabilities
+}
+
+/// Resolve the context window shown by the UI and used by compaction.
+pub fn effective_context_window(backend: &Backend, provider_id: &str, model: &str) -> usize {
+    let general_cap = backend.config.lock().unwrap().general.context_size_cap;
+    let capabilities = effective_capabilities(backend, provider_id, model);
+    let mut window = capabilities
+        .context_window
+        .map_or(harness_core::compaction::DEFAULT_CONTEXT_WINDOW, |value| {
+            value as usize
+        });
+    if general_cap > 0 {
+        window = window.min(general_cap as usize);
+    }
+    window
+}
+
+struct RunGuard {
+    backend: Arc<Backend>,
+    run_id: Uuid,
+}
+
+impl RunGuard {
+    fn new(backend: Arc<Backend>, run_id: Uuid) -> Self {
+        Self { backend, run_id }
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let mut active = self.backend.active.lock().unwrap();
+        if active.run_id == Some(self.run_id) {
+            active.token = None;
+            active.workspace_id = None;
+            active.session_id = None;
+            active.run_id = None;
+            active.queued.clear();
+            active.steer.clear();
+        }
+        drop(active);
+        let mut pending = self.backend.pending.lock().unwrap();
+        if pending.run_id == Some(self.run_id) {
+            pending.clear_all();
+            pending.run_id = None;
+        }
+    }
+}
+
 /// Run one turn (plus any queued follow-ups in order) for a
 /// session, streaming events and persisting after each turn.
 /// Cancellation stops at the next safe point; what streamed so
 /// far is persisted.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn run_turn_task(
     backend: Arc<Backend>,
+    run_id: Uuid,
     session_id: Uuid,
     workspace_id: Uuid,
     workspace_root: PathBuf,
@@ -541,6 +634,8 @@ pub async fn run_turn_task(
     ask_user_channel: Channel<AskUserPrompt>,
     token: CancellationToken,
 ) {
+    let _guard = RunGuard::new(backend.clone(), run_id);
+    let _run_permit = backend.run_lock.lock().await;
     let Some(provider) = build_provider(&backend, &provider_id) else {
         let _ = channel.send(StreamEvent::Error {
             message: format!("provider {provider_id} not found"),
@@ -553,17 +648,43 @@ pub async fn run_turn_task(
         });
         return;
     };
+    if let Err(err) = skills::seed_project_files(&workspace_root) {
+        let _ = channel.send(StreamEvent::Error {
+            message: format!("could not seed project files: {err}"),
+        });
+        return;
+    }
     session.provider_id = Some(provider_id.clone());
     session.model = Some(model.clone());
     let mut history: Vec<Message> = session.messages.clone();
-    let sources = harness_core::load_prompt_sources(&backend.global_dir, &workspace_root);
-    let registry = backend.tools.lock().unwrap().build_registry();
+    let general = backend.config.lock().unwrap().general.clone();
+    let context_budget = if general.context_size_cap == 0 {
+        usize::MAX
+    } else {
+        usize::try_from(general.context_size_cap).unwrap_or(usize::MAX)
+    };
+    let file_cap = harness_core::prompt::DEFAULT_FILE_CAP_CHARS.min(context_budget);
+    let sources = harness_core::prompt::load_prompt_sources_with_limits(
+        &backend.global_dir,
+        &workspace_root,
+        context_budget,
+        file_cap,
+    );
+    let mut registry = harness_core::ToolRegistry::new();
+    if let Some(skill_registry) = sources.skill_registry.clone() {
+        registry.register(Arc::new(harness_core::LoadSkillTool::new(Arc::new(
+            harness_core::SkillsProvider(skill_registry),
+        ))));
+    }
+    registry.extend(backend.tools.lock().unwrap().build_registry());
 
     let archive_sink: Arc<std::sync::Mutex<Vec<Message>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut pending_text: VecDeque<String> = VecDeque::new();
-    pending_text.push_back(text);
-    while let Some(user_text) = pending_text.pop_front() {
+    let mut pending_text: VecDeque<harness_core::hooks::SteerMessage> = VecDeque::new();
+    pending_text.push_back(harness_core::hooks::SteerMessage { text, attachments });
+    while let Some(pending_message) = pending_text.pop_front() {
+        let user_text = pending_message.text;
+        let attachments = pending_message.attachments;
         let mut hooks = Hooks::new();
         hooks.reporter = Box::new(ChannelReporter::new(channel.clone()));
         hooks.ask_user = Box::new(FrontendAskUser::new(
@@ -572,11 +693,13 @@ pub async fn run_turn_task(
         ));
         hooks.steer = Box::new(QueueSteer {
             backend: backend.clone(),
+            run_id,
         });
         hooks.checkpoint = Box::new(CheckpointCapture {
             backend: backend.clone(),
             session_id,
             turn: session.turns.len() + 1,
+            checkpoint_dir: std::sync::Mutex::new(None),
         });
         hooks.diagnostics = Box::new(DiagnosticsRunner {
             backend: backend.clone(),
@@ -586,11 +709,14 @@ pub async fn run_turn_task(
             provider_id: provider_id.clone(),
             model: model.clone(),
             archive_sink: archive_sink.clone(),
-            in_flight: std::sync::Mutex::new(false),
+            in_flight: std::sync::atomic::AtomicBool::new(false),
         });
         let mut input = TurnInput::new(user_text, model.clone());
-        input.attachments = attachments.clone();
+        input.attachments = attachments;
         input.thinking = parse_thinking(&thinking);
+        let capabilities = effective_capabilities(&backend, &provider_id, &model);
+        input.supports_tools = capabilities.supports_tools.unwrap_or(true);
+        input.supports_reasoning = capabilities.supports_reasoning.unwrap_or(false);
         let outcome = harness_core::run_turn(
             &provider,
             &harness_core::SessionApprover::new(AutoApproveApprover::new(
@@ -622,11 +748,18 @@ pub async fn run_turn_task(
         if let Ok(outcome) = outcome {
             session.record_turn(&outcome.stats);
         }
-        let _ = backend.sessions.save(&session);
+        if let Err(err) = backend.sessions.save(&session) {
+            tracing::warn!("failed to persist session {session_id}: {err}");
+            let _ = channel.send(StreamEvent::Error {
+                message: format!("could not save session: {err}"),
+            });
+        }
         // Queue-mode follow-ups run in order after the turn.
         let mut active = backend.active.lock().unwrap();
-        while let Some(queued) = active.queued.pop_front() {
-            pending_text.push_back(queued);
+        if active.run_id == Some(run_id) {
+            while let Some(queued) = active.queued.pop_front() {
+                pending_text.push_back(queued);
+            }
         }
     }
 }

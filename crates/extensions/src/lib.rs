@@ -98,7 +98,7 @@ mod tests {
             r#"{"id": "demo", "name": "Demo", "version": "1.0.0"}"#,
         );
         let report = discover(root.path());
-        assert!(report.warnings.is_empty());
+        assert_eq!(report.warnings.len(), 0);
         assert_eq!(report.extensions.len(), 1);
         assert!(report.extensions[0].enabled);
     }
@@ -110,7 +110,7 @@ mod tests {
         write_extension(root.path(), "broken", "{not json");
         fs::create_dir_all(root.path().join("extensions").join("empty")).unwrap();
         let report = discover(root.path());
-        assert!(report.extensions.is_empty());
+        assert_eq!(report.extensions.len(), 0);
         assert_eq!(report.warnings.len(), 3);
     }
 

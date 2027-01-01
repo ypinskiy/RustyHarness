@@ -1,21 +1,40 @@
 import DOMPurify from "dompurify";
-import hljs from "highlight.js";
+import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import css from "highlight.js/lib/languages/css";
+import json from "highlight.js/lib/languages/json";
+import markdown from "highlight.js/lib/languages/markdown";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
 import { marked } from "marked";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import "highlight.js/styles/github.css";
 
-/** Render untrusted model output as Markdown (PLAN §3.6):
- * parsed by `marked`, sanitized by DOMPurify before it ever
- * touches the DOM, syntax-highlighted with highlight.js, and
- * code blocks get a copy button. Re-renders incrementally as
- * streaming deltas arrive (each render is a fresh parse of
- * the accumulated text). */
+hljs.registerLanguage("bash", bash);
+hljs.registerLanguage("css", css);
+hljs.registerLanguage("json", json);
+hljs.registerLanguage("markdown", markdown);
+hljs.registerLanguage("python", python);
+hljs.registerLanguage("rust", rust);
+hljs.registerLanguage("typescript", typescript);
+hljs.registerLanguage("xml", xml);
+hljs.registerLanguage("html", xml);
+
+/** Render untrusted model output as sanitized Markdown. Parsing is
+ * memoized so unrelated React renders do not repeatedly process the same
+ * transcript, while streaming text still updates incrementally. */
 export default function Markdown({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const html = DOMPurify.sanitize(marked.parse(text, { breaks: true }) as string);
+  const html = useMemo(
+    () => DOMPurify.sanitize(marked.parse(text, { breaks: true }) as string),
+    [text],
+  );
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
+    const cleanups: Array<() => void> = [];
     root.querySelectorAll("pre code").forEach((node) => {
       hljs.highlightElement(node as HTMLElement);
       const pre = node.parentElement;
@@ -25,17 +44,25 @@ export default function Markdown({ text }: { text: string }) {
         button.textContent = "Copy";
         button.className =
           "absolute right-2 top-2 rounded border border-line bg-white px-2 py-0.5 text-xs border-line bg-surface-1";
-        button.addEventListener("click", () => {
+        let timeout: number | undefined;
+        const onClick = () => {
           void navigator.clipboard?.writeText(node.textContent ?? "");
           button.textContent = "Copied!";
-          setTimeout(() => {
+          if (timeout !== undefined) window.clearTimeout(timeout);
+          timeout = window.setTimeout(() => {
             button.textContent = "Copy";
           }, 1200);
-        });
+        };
+        button.addEventListener("click", onClick);
         pre.classList.add("relative");
         pre.appendChild(button);
+        cleanups.push(() => {
+          button.removeEventListener("click", onClick);
+          if (timeout !== undefined) window.clearTimeout(timeout);
+        });
       }
     });
+    return () => cleanups.forEach((cleanup) => cleanup());
   }, [html]);
   return (
     <div

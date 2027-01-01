@@ -90,6 +90,8 @@ pub struct McpTool {
     client: Arc<dyn McpClient>,
     server_version: String,
     validator: Option<jsonschema::Validator>,
+    schema_error: Option<String>,
+    truncation: tools::TruncationConfig,
 }
 
 impl McpTool {
@@ -100,7 +102,10 @@ impl McpTool {
         definition: ToolDefinition,
         server_version: String,
     ) -> Self {
-        let validator = jsonschema::validator_for(&definition.input_schema).ok();
+        let (validator, schema_error) = match jsonschema::validator_for(&definition.input_schema) {
+            Ok(validator) => (Some(validator), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         let name = format!("mcp:{server_id}:{}", definition.name);
         Self {
             name,
@@ -108,7 +113,15 @@ impl McpTool {
             client,
             server_version,
             validator,
+            schema_error,
+            truncation: tools::TruncationConfig::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_truncation(mut self, truncation: tools::TruncationConfig) -> Self {
+        self.truncation = truncation;
+        self
     }
 }
 
@@ -141,6 +154,9 @@ impl Tool for McpTool {
     }
 
     fn validate_args(&self, args: &Value) -> std::result::Result<(), String> {
+        if let Some(error) = &self.schema_error {
+            return Err(format!("invalid MCP input schema: {error}"));
+        }
         let Some(validator) = &self.validator else {
             return Ok(());
         };
@@ -176,7 +192,7 @@ impl Tool for McpTool {
                 other => parts.push(format!("[unsupported content: {other}]")),
             }
         }
-        let content = truncate_output(&parts.join("\n"), tools::TruncationConfig::default());
+        let content = truncate_output(&parts.join("\n"), self.truncation);
         Ok(if result.is_error {
             ToolOutput::error(content)
         } else {

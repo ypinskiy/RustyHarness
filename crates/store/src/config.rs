@@ -56,7 +56,7 @@ pub struct GeneralSettings {
     #[serde(default)]
     pub checkpoint_retention: usize,
     /// Tool-output truncation cap in bytes (0 = uncapped).
-    #[serde(default)]
+    #[serde(default = "default_output_truncation_cap")]
     pub output_truncation_cap: usize,
     /// Run secret detection on outputs (redaction, Phase 8).
     #[serde(default = "default_true")]
@@ -86,7 +86,7 @@ impl Default for GeneralSettings {
             thinking_card_default: default_thinking_card(),
             steer_default: default_steer(),
             checkpoint_retention: 0,
-            output_truncation_cap: 0,
+            output_truncation_cap: default_output_truncation_cap(),
             secret_detection: true,
             theme: default_theme(),
             theme_mode: default_theme_mode(),
@@ -114,6 +114,10 @@ fn default_theme_mode() -> String {
 
 fn default_turn_cap() -> usize {
     25
+}
+
+fn default_output_truncation_cap() -> usize {
+    32 * 1024
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -263,6 +267,65 @@ pub fn load_config(path: &Path) -> Result<AppConfig, StoreError> {
     }
 }
 
+fn restrict_sensitive_config_permissions(
+    path: &Path,
+    config: &AppConfig,
+) -> Result<(), StoreError> {
+    let sensitive = config
+        .providers
+        .iter()
+        .any(|provider| provider.api_key_fallback.is_some())
+        || !config.mcp.is_empty();
+    if !sensitive {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|source| StoreError::io("restricting config permissions", source))?;
+    }
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let system32 = std::path::Path::new(&system_root).join("System32");
+        let output = std::process::Command::new(system32.join("whoami.exe"))
+            .arg("/user")
+            .output()
+            .map_err(|source| StoreError::io("reading current Windows user", source))?;
+        let sid = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                line.split_whitespace()
+                    .find(|part| part.starts_with("S-1-"))
+            })
+            .next_back()
+            .ok_or_else(|| {
+                StoreError::io(
+                    "reading current Windows user SID",
+                    std::io::Error::other("whoami returned no SID"),
+                )
+            })?
+            .to_string();
+        let status = std::process::Command::new(system32.join("icacls.exe"))
+            .arg(path)
+            .arg("/inheritance:r")
+            .arg("/grant:r")
+            .arg(format!("*{sid}:F"))
+            .arg("/grant:r")
+            .arg("*S-1-5-18:F")
+            .status()
+            .map_err(|source| StoreError::io("restricting config ACL", source))?;
+        if !status.success() {
+            return Err(StoreError::io(
+                "restricting config ACL",
+                std::io::Error::other("icacls failed"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Save `config.toml` atomically (temp file + rename).
 ///
 /// # Errors
@@ -280,6 +343,7 @@ pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), StoreError> {
     let temp = path.with_extension("toml.tmp");
     std::fs::write(&temp, text)
         .map_err(|source| StoreError::io("writing config temp file", source))?;
+    restrict_sensitive_config_permissions(&temp, config)?;
     std::fs::rename(&temp, path)
         .map_err(|source| StoreError::io("replacing config file", source))?;
     Ok(())

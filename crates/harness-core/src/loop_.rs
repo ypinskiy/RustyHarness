@@ -61,6 +61,10 @@ pub struct TurnInput {
     pub model: String,
     pub thinking: ThinkingLevel,
     pub thinking_style: ThinkingStyle,
+    /// Effective model capabilities. Headless callers default to the
+    /// previous permissive behavior; the desktop shell supplies probes.
+    pub supports_tools: bool,
+    pub supports_reasoning: bool,
 }
 
 impl TurnInput {
@@ -72,6 +76,8 @@ impl TurnInput {
             model: model.into(),
             thinking: ThinkingLevel::default(),
             thinking_style: ThinkingStyle::default(),
+            supports_tools: true,
+            supports_reasoning: true,
         }
     }
 }
@@ -217,11 +223,26 @@ fn open_tool_call(
     history: &mut Vec<Message>,
     call: &ToolCall,
     version: Option<String>,
+    reuse_streamed: bool,
     reporter: &dyn crate::hooks::StreamReporter,
 ) -> usize {
-    let idx = history.len();
+    // A streamed response may contain text/thinking before its tool
+    // calls. Reuse only that response's assistant message, never an
+    // assistant message from an earlier turn.
+    let idx = if reuse_streamed
+        && history.last().is_some_and(|message| {
+            message.role == MessageRole::Assistant
+                && message
+                    .blocks
+                    .iter()
+                    .all(|block| !matches!(block, Block::ToolCall { .. }))
+        }) {
+        history.len() - 1
+    } else {
+        history.push(Message::new(MessageRole::Assistant, Vec::new()));
+        history.len() - 1
+    };
     let started_at = Utc::now();
-    history.push(Message::new(MessageRole::Assistant, Vec::new()));
     history[idx].blocks.push(Block::ToolCall {
         id: call.id.clone(),
         tool: call.name.clone(),
@@ -236,6 +257,7 @@ fn open_tool_call(
         duration_ms: None,
     });
     reporter.report(crate::hooks::StreamEvent::ToolCallStarted {
+        message_id: history[idx].id.clone(),
         id: call.id.clone(),
         tool: call.name.clone(),
         args: parse_args(&call.arguments),
@@ -253,10 +275,16 @@ fn complete_tool_call(
     call_id: &str,
     status: ToolCallStatus,
     output: &ToolOutput,
+    secret_detection: bool,
     started_at: chrono::DateTime<Utc>,
     started: Instant,
     reporter: &dyn crate::hooks::StreamReporter,
 ) {
+    let (content, redacted) = if secret_detection {
+        crate::secrets::detect_and_redact(&output.content)
+    } else {
+        (output.content.clone(), false)
+    };
     let finished_at = Utc::now();
     let duration_ms = elapsed_ms(started);
     if let Some(msg) = history.get_mut(msg_idx) {
@@ -265,6 +293,7 @@ fn complete_tool_call(
                 id,
                 status: s,
                 result,
+                redacted: r,
                 started_at: sa,
                 finished_at: f,
                 duration_ms: d,
@@ -273,7 +302,8 @@ fn complete_tool_call(
                 && id == call_id
             {
                 *s = status;
-                *result = Some(output.content.clone());
+                *result = Some(content.clone());
+                *r = redacted;
                 *sa = Some(started_at);
                 *f = Some(finished_at);
                 *d = Some(duration_ms);
@@ -281,10 +311,15 @@ fn complete_tool_call(
         }
     }
     reporter.report(crate::hooks::StreamEvent::ToolCallFinished {
+        message_id: history
+            .get(msg_idx)
+            .map(|message| message.id.clone())
+            .unwrap_or_default(),
         id: call_id.to_string(),
         status,
-        result: output.content.clone(),
+        result: content,
         is_error: output.is_error,
+        redacted,
         duration_ms,
         finished_at,
     });
@@ -337,7 +372,13 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             &attachment.content,
         )));
     }
-    history.push(Message::new(MessageRole::User, user_blocks));
+    let user_message = Message::new(MessageRole::User, user_blocks);
+    history.push(user_message.clone());
+    hooks
+        .reporter
+        .report(crate::hooks::StreamEvent::UserMessage {
+            message: user_message,
+        });
 
     let system_prompt = build_system_prompt(sources);
     let mut turn_status = TurnStatus::Completed;
@@ -355,8 +396,15 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         iterations += 1;
 
         let estimated = estimate_tokens(history);
-        if hooks.compaction.before_request(history, estimated).await == CompactionAction::Compacted
-        {
+        let compaction = tokio::select! {
+            action = hooks.compaction.before_request(history, estimated) => Some(action),
+            () = token.cancelled() => None,
+        };
+        let Some(compaction) = compaction else {
+            turn_status = TurnStatus::Cancelled;
+            break;
+        };
+        if compaction == CompactionAction::Compacted {
             tracing::info!("compaction applied; rebuilding request");
         }
 
@@ -366,36 +414,56 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 .collect();
 
         let mut request = ChatRequest::new(input.model.clone(), provider_messages);
-        request.thinking = input.thinking;
+        request.thinking = if input.supports_reasoning {
+            input.thinking
+        } else {
+            ThinkingLevel::Off
+        };
         request.thinking_style = input.thinking_style;
-        request.tools = registry
-            .list()
-            .into_iter()
-            .map(|info| ToolDefinition {
-                name: info.name,
-                description: info.description,
-                parameters: info.args_schema,
-            })
-            .collect();
-        request.tools.push(ask_user_definition());
+        if input.supports_tools {
+            request.tools = registry
+                .list()
+                .into_iter()
+                .map(|info| ToolDefinition {
+                    name: info.name,
+                    description: info.description,
+                    parameters: info.args_schema,
+                })
+                .collect();
+            request.tools.push(ask_user_definition());
+        }
 
-        let mut stream = match provider.chat_stream(request).await {
+        let mut stream = match tokio::select! {
+            result = provider.chat_stream(request) => result,
+            () = token.cancelled() => {
+                turn_status = TurnStatus::Cancelled;
+                break;
+            }
+        } {
             Ok(stream) => stream,
             Err(err) => {
                 hooks.reporter.report(crate::hooks::StreamEvent::Error {
                     message: format!("provider error: {err}"),
                 });
+                hooks.checkpoint.after_turn(workspace_root).await;
                 return Err(HarnessError::message(format!("provider error: {err}")));
             }
         };
 
         let mut assistant: Option<Message> = None;
+        let mut reuse_streamed_assistant = false;
         let mut pending: Option<PendingBlock> = None;
         let mut accumulator = ToolCallAccumulator::new();
         let mut finish_reason: Option<FinishReason> = None;
         let mut interrupted = false;
 
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = tokio::select! {
+            chunk = stream.next() => chunk,
+            () = token.cancelled() => {
+                turn_status = TurnStatus::Cancelled;
+                None
+            }
+        } {
             if token.is_cancelled() {
                 turn_status = TurnStatus::Cancelled;
                 break;
@@ -405,11 +473,16 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     if assistant.is_none() {
                         assistant = Some(Message::new(MessageRole::Assistant, Vec::new()));
                     }
+                    let message_id = assistant
+                        .as_ref()
+                        .map(|message| message.id.clone())
+                        .unwrap_or_default();
                     push_delta(
                         &mut assistant,
                         &mut pending,
                         PendingKind::Text,
                         &text,
+                        &message_id,
                         &*hooks.reporter,
                     );
                 }
@@ -417,11 +490,16 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     if assistant.is_none() {
                         assistant = Some(Message::new(MessageRole::Assistant, Vec::new()));
                     }
+                    let message_id = assistant
+                        .as_ref()
+                        .map(|message| message.id.clone())
+                        .unwrap_or_default();
                     push_delta(
                         &mut assistant,
                         &mut pending,
                         PendingKind::Thinking,
                         &text,
+                        &message_id,
                         &*hooks.reporter,
                     );
                 }
@@ -454,6 +532,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             && !msg.blocks.is_empty()
         {
             history.push(msg);
+            reuse_streamed_assistant = true;
         }
         if turn_status == TurnStatus::Cancelled {
             break;
@@ -492,7 +571,10 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
 
             if call.name == ASK_USER_TOOL {
                 let pause_started = Instant::now();
-                let output = handle_ask_user(&hooks, &call).await;
+                let output = tokio::select! {
+                    output = handle_ask_user(&hooks, &call) => output,
+                    () = token.cancelled() => ToolOutput::error("Cancelled"),
+                };
                 idle_ms += elapsed_ms(pause_started);
                 record_tool_result(history, &call, &output, config.secret_detection);
                 stats.tool_calls += 1;
@@ -528,6 +610,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     history,
                     &batch[0],
                     Some(tool.version().to_string()),
+                    reuse_streamed_assistant,
                     &*hooks.reporter,
                 );
                 // Open blocks for the rest of the batch.
@@ -549,9 +632,11 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 }
                 let started_at = Utc::now();
                 let started = Instant::now();
-                let executed = futures_util::future::join_all(batch.iter().map(|c| {
+                let executed = futures_util::stream::iter(batch.into_iter().map(|c| {
                     let tool = registry.get(&c.name).unwrap().clone();
                     let args = parse_args(&c.arguments);
+                    let token = token.clone();
+                    let workspace_root = workspace_root.to_path_buf();
                     async move {
                         if let Err(err) = tool.validate_args(&args) {
                             return (
@@ -562,20 +647,23 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                                 )),
                             );
                         }
-                        match tool
-                            .execute(
-                                args,
-                                &ToolContext {
-                                    workspace_root: workspace_root.to_path_buf(),
-                                },
-                            )
-                            .await
-                        {
+                        let context = ToolContext {
+                            workspace_root: workspace_root.clone(),
+                        };
+                        let execution = tokio::select! {
+                            result = tool.execute(args, &context) => result,
+                            () = token.cancelled() => {
+                                return (c.clone(), ToolOutput::error("Cancelled"));
+                            }
+                        };
+                        match execution {
                             Ok(out) => (c.clone(), out),
                             Err(err) => (c.clone(), ToolOutput::error(err.to_string())),
                         }
                     }
                 }))
+                .buffered(4)
+                .collect::<Vec<_>>()
                 .await;
                 for (c, output) in executed {
                     let block_status = if output.is_error {
@@ -589,6 +677,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                         &c.id,
                         block_status,
                         &output,
+                        config.secret_detection,
                         started_at,
                         started,
                         &*hooks.reporter,
@@ -612,6 +701,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 history,
                 &call,
                 Some(tool.version().to_string()),
+                reuse_streamed_assistant,
                 &*hooks.reporter,
             );
             let started_at = Utc::now();
@@ -625,6 +715,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     &call.id,
                     ToolCallStatus::Failed,
                     &output,
+                    config.secret_detection,
                     started_at,
                     started,
                     &*hooks.reporter,
@@ -642,13 +733,15 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             } else {
                 // Approval waits count as idle, not active (§3.23).
                 let pause_started = Instant::now();
-                let decision = approver
-                    .approve(&ApprovalRequest {
-                        tool: call.name.clone(),
-                        args: args.clone(),
-                        side_effects: tool.side_effects(),
-                    })
-                    .await;
+                let approval = ApprovalRequest {
+                    tool: call.name.clone(),
+                    args: args.clone(),
+                    side_effects: tool.side_effects(),
+                };
+                let decision = tokio::select! {
+                    decision = approver.approve(&approval) => decision,
+                    () = token.cancelled() => ApprovalDecision::Deny,
+                };
                 idle_ms += elapsed_ms(pause_started);
                 decision
             };
@@ -660,6 +753,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     &call.id,
                     ToolCallStatus::Denied,
                     &output,
+                    config.secret_detection,
                     started_at,
                     started,
                     &*hooks.reporter,
@@ -669,15 +763,14 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 index += 1;
                 continue;
             }
-            let output = match tool
-                .execute(
-                    args,
-                    &ToolContext {
-                        workspace_root: workspace_root.to_path_buf(),
-                    },
-                )
-                .await
-            {
+            let context = ToolContext {
+                workspace_root: workspace_root.to_path_buf(),
+            };
+            let execution = tokio::select! {
+                result = tool.execute(args, &context) => result,
+                () = token.cancelled() => Ok(ToolOutput::error("Cancelled")),
+            };
+            let output = match execution {
                 Ok(out) => out,
                 Err(err) => ToolOutput::error(err.to_string()),
             };
@@ -692,6 +785,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 &call.id,
                 block_status,
                 &output,
+                config.secret_detection,
                 started_at,
                 started,
                 &*hooks.reporter,
@@ -709,20 +803,36 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         if turn_status == TurnStatus::Cancelled {
             break;
         }
-        if batch_mutated
-            && let Some(failure) = hooks.diagnostics.run_diagnostics(workspace_root).await
-        {
-            history.push(Message::new(
-                MessageRole::System,
-                vec![Block::text(format!("[Diagnostics failure]\n{failure}"))],
-            ));
+        if batch_mutated && !token.is_cancelled() {
+            let failure = tokio::select! {
+                failure = hooks.diagnostics.run_diagnostics(workspace_root) => failure,
+                () = token.cancelled() => None,
+            };
+            if token.is_cancelled() {
+                turn_status = TurnStatus::Cancelled;
+            }
+            if let Some(failure) = failure {
+                history.push(Message::new(
+                    MessageRole::System,
+                    vec![Block::text(format!("[Diagnostics failure]\n{failure}"))],
+                ));
+            }
         }
         for steered in hooks.steer.poll_steer() {
-            let mut msg = Message::user_text(steered);
+            let mut blocks = vec![Block::text(steered.text)];
+            for attachment in steered.attachments {
+                blocks.push(Block::text(attachment_block_text(
+                    &attachment.name,
+                    &attachment.content,
+                )));
+            }
+            let mut msg = Message::new(MessageRole::User, blocks);
             msg.steered = true;
             history.push(msg);
         }
     }
+
+    hooks.checkpoint.after_turn(workspace_root).await;
 
     let verification = if !mutated_any {
         crate::hooks::VerificationStatus::NotApplicable
@@ -759,12 +869,13 @@ fn push_delta(
     pending: &mut Option<PendingBlock>,
     kind: PendingKind,
     text: &str,
+    message_id: &str,
     reporter: &dyn crate::hooks::StreamReporter,
 ) {
     match pending.as_mut() {
         Some(p) if p.kind == kind => {
             p.text.push_str(text);
-            report_delta(reporter, kind, text, p.started_at);
+            report_delta(reporter, kind, text, p.started_at, message_id);
         }
         _ => {
             if let Some(p) = pending.take() {
@@ -772,7 +883,7 @@ fn push_delta(
             }
             let mut p = PendingBlock::new(kind);
             p.text.push_str(text);
-            report_delta(reporter, kind, text, p.started_at);
+            report_delta(reporter, kind, text, p.started_at, message_id);
             *pending = Some(p);
         }
     }
@@ -783,14 +894,17 @@ fn report_delta(
     kind: PendingKind,
     text: &str,
     started_at: chrono::DateTime<Utc>,
+    message_id: &str,
 ) {
     use crate::hooks::StreamEvent;
     match kind {
         PendingKind::Text => reporter.report(StreamEvent::TextDelta {
+            message_id: message_id.to_string(),
             text: text.to_string(),
             started_at,
         }),
         PendingKind::Thinking => reporter.report(StreamEvent::ThinkingDelta {
+            message_id: message_id.to_string(),
             text: text.to_string(),
             started_at,
         }),
@@ -830,5 +944,83 @@ async fn handle_ask_user(hooks: &LoopHooks, call: &ToolCall) -> ToolOutput {
     {
         Some(answer) => ToolOutput::ok(answer),
         None => ToolOutput::error("User cancelled the question"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::NoOpReporter;
+
+    fn call() -> ToolCall {
+        ToolCall {
+            id: "call-1".to_string(),
+            name: "read".to_string(),
+            arguments: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn tool_call_reuses_streamed_assistant_message() {
+        let mut history = vec![Message::assistant_text("I will read the file.")];
+        let reporter = NoOpReporter;
+        let index = open_tool_call(
+            &mut history,
+            &call(),
+            Some("1".to_string()),
+            true,
+            &reporter,
+        );
+        assert_eq!(index, 0);
+        assert_eq!(history.len(), 1);
+        assert!(matches!(
+            history[0].blocks.last(),
+            Some(Block::ToolCall { .. })
+        ));
+    }
+
+    #[test]
+    fn tool_only_response_does_not_reuse_previous_turn() {
+        let mut history = vec![Message::assistant_text("Previous answer.")];
+        let reporter = NoOpReporter;
+        let index = open_tool_call(
+            &mut history,
+            &call(),
+            Some("1".to_string()),
+            false,
+            &reporter,
+        );
+        assert_eq!(index, 1);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn tool_card_and_model_result_are_both_redacted() {
+        let mut history = Vec::new();
+        let reporter = NoOpReporter;
+        let index = open_tool_call(
+            &mut history,
+            &call(),
+            Some("1".to_string()),
+            false,
+            &reporter,
+        );
+        let output = ToolOutput::ok("sk-abc123def456ghi789");
+        complete_tool_call(
+            &mut history,
+            index,
+            "call-1",
+            ToolCallStatus::Succeeded,
+            &output,
+            true,
+            Utc::now(),
+            Instant::now(),
+            &reporter,
+        );
+        record_tool_result(&mut history, &call(), &output, true);
+        let serialized = serde_json::to_string(&history).unwrap();
+        assert!(!serialized.contains("sk-abc123"));
+        assert!(serialized.contains("redacted\":true"));
     }
 }

@@ -2,14 +2,17 @@
 //! with the workspace as cwd, arguments as JSON on stdin, result
 //! as JSON (or plain text) on stdout. See ADR 0008.
 
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::task::JoinHandle;
 
 use serde_json::Value;
 use tokio::process::Command;
 
 use crate::{
     ToolError, ToolManifest, ToolOutput, ToolRegistry,
+    capture::{CapturedOutput, read_capped},
     manifest::SideEffects,
     tool::{Result, Tool, ToolContext},
     truncate::{TruncationConfig, truncate_output},
@@ -104,6 +107,25 @@ fn command_for(executable: &std::path::Path) -> Command {
     }
 }
 
+/// # Errors
+///
+/// Returns an error when the capture task fails or the pipe cannot be read.
+pub async fn finish_capture(
+    task: Option<JoinHandle<io::Result<CapturedOutput>>>,
+    stream: &str,
+) -> Result<Vec<u8>> {
+    let Some(task) = task else {
+        return Ok(Vec::new());
+    };
+    match task.await {
+        Ok(Ok(captured)) => Ok(captured.bytes),
+        Ok(Err(source)) => Err(ToolError::io(format!("reading tool {stream}"), source)),
+        Err(error) => Err(ToolError::message(format!(
+            "tool {stream} capture failed: {error}"
+        ))),
+    }
+}
+
 #[async_trait::async_trait]
 #[allow(clippy::too_many_lines)]
 impl Tool for SubprocessTool {
@@ -157,70 +179,64 @@ impl Tool for SubprocessTool {
         );
         command.env("RUSTYHARNESS_TOOL_ID", &self.manifest.id);
 
+        let serialized_args = serde_json::to_string(&args)
+            .map_err(|e| ToolError::message(format!("serializing tool args: {e}")))?;
+        command.kill_on_drop(true);
         let mut child = command.spawn().map_err(|source| ToolError::Spawn {
             name: name.clone(),
             source,
         })?;
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
-            let _ = stdin
-                .write_all(
-                    serde_json::to_string(&args)
-                        .map_err(|e| ToolError::message(format!("serializing tool args: {e}")))?
-                        .as_bytes(),
-                )
-                .await;
+            if let Err(source) = stdin.write_all(serialized_args.as_bytes()).await {
+                let _ = child.kill().await;
+                return Err(ToolError::io("writing tool arguments", source));
+            }
             drop(stdin);
         }
-        // Drain stdout/stderr concurrently so a chatty tool cannot
-        // deadlock on a full pipe buffer while we wait.
-        let stdout_task = child.stdout.take().map(|mut handle| {
-            tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut buf = Vec::new();
-                let _ = handle.read_to_end(&mut buf).await;
-                buf
-            })
-        });
-        let stderr_task = child.stderr.take().map(|mut handle| {
-            tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut buf = Vec::new();
-                let _ = handle.read_to_end(&mut buf).await;
-                buf
-            })
-        });
+        // Drain both pipes concurrently. The same deadline covers process
+        // exit and pipe draining, so descendants cannot hold us open forever.
+        let max_bytes = self.truncation.max_bytes;
+        let stdout_task = child
+            .stdout
+            .take()
+            .map(|handle| tokio::spawn(async move { read_capped(handle, max_bytes).await }));
+        let stderr_task = child
+            .stderr
+            .take()
+            .map(|handle| tokio::spawn(async move { read_capped(handle, max_bytes).await }));
+        let stdout_abort = stdout_task
+            .as_ref()
+            .map(tokio::task::JoinHandle::abort_handle);
+        let stderr_abort = stderr_task
+            .as_ref()
+            .map(tokio::task::JoinHandle::abort_handle);
         let deadline =
-            std::time::Instant::now() + Duration::from_secs(self.manifest.timeout_seconds);
-        let status = loop {
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|source| ToolError::io("waiting for tool", source))?
-            {
-                break status;
+            tokio::time::Instant::now() + Duration::from_secs(self.manifest.timeout_seconds);
+        let captured = tokio::time::timeout_at(deadline, async {
+            let status = child
+                .wait()
+                .await
+                .map_err(|source| ToolError::io("waiting for tool", source))?;
+            let stdout = finish_capture(stdout_task, "stdout").await?;
+            let stderr = finish_capture(stderr_task, "stderr").await?;
+            Ok::<_, ToolError>((status, stdout, stderr))
+        })
+        .await;
+        let (status, stdout_bytes, stderr_bytes) = if let Ok(result) = captured {
+            result?
+        } else {
+            let _ = child.kill().await;
+            if let Some(handle) = stdout_abort {
+                handle.abort();
             }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                if let Some(task) = stdout_task {
-                    task.abort();
-                }
-                if let Some(task) = stderr_task {
-                    task.abort();
-                }
-                return Err(ToolError::Timeout {
-                    name,
-                    timeout_seconds: self.manifest.timeout_seconds,
-                });
+            if let Some(handle) = stderr_abort {
+                handle.abort();
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        let stdout_bytes = match stdout_task {
-            Some(task) => task.await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let stderr_bytes = match stderr_task {
-            Some(task) => task.await.unwrap_or_default(),
-            None => Vec::new(),
+            return Err(ToolError::Timeout {
+                name,
+                timeout_seconds: self.manifest.timeout_seconds,
+            });
         };
         let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
         let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();

@@ -80,7 +80,10 @@ impl UndoReport {
 }
 
 fn fingerprint(path: &Path, rel: &str) -> Option<FileFingerprint> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let modified = meta.modified().ok()?;
     let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(FileFingerprint {
@@ -152,6 +155,9 @@ pub fn capture_with_retention(
     } else {
         capture_preimages(workspace, &dir)?
     };
+    // Keep a complete pre-turn snapshot for verified undo. The older
+    // patch/pre-image fields remain for audit and legacy checkpoints.
+    crate::snapshot::capture(workspace, &dir.join("pre"))?;
     let checkpoint = Checkpoint {
         id,
         session_id: session_id.to_string(),
@@ -209,9 +215,15 @@ fn capture_git(workspace: &Path, dir: &Path) -> Result<CheckpointKind> {
         let rel = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
         let rel_str = rel.to_string_lossy().into_owned();
         let absolute = workspace.join(&rel);
-        if std::fs::metadata(&absolute).is_ok_and(|m| m.len() <= MAX_PREIMAGE_BYTES) {
+        if std::fs::symlink_metadata(&absolute)
+            .is_ok_and(|m| m.is_file() && m.len() <= MAX_PREIMAGE_BYTES)
+        {
             write_copy(&absolute, &dir.join("files").join("preimages").join(&rel))?;
             preimages.push(rel_str.clone());
+        } else if std::fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_symlink()) {
+            // Do not copy a symlink target outside the workspace. The
+            // verified snapshot marks this checkpoint incomplete.
+            continue;
         } else if let Some(tree) = &head_tree
             && let Ok(tree_entry) = tree.get_path(&rel)
             && let Ok(blob) = tree_entry.to_object(&repo)?.peel_to_blob()
@@ -236,7 +248,9 @@ fn capture_git(workspace: &Path, dir: &Path) -> Result<CheckpointKind> {
         let Some(rel) = entry.path() else { continue };
         if entry.status().contains(git2::Status::WT_NEW) {
             let absolute = workspace.join(rel);
-            if std::fs::metadata(&absolute).is_ok_and(|m| m.len() <= MAX_PREIMAGE_BYTES) {
+            if std::fs::symlink_metadata(&absolute)
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_PREIMAGE_BYTES)
+            {
                 write_copy(&absolute, &dir.join("files").join("untracked").join(rel))?;
                 untracked.push(rel.to_string());
             }
@@ -272,11 +286,16 @@ fn capture_preimages(workspace: &Path, dir: &Path) -> Result<CheckpointKind> {
             if name == ".git" || name == "node_modules" || name == "target" {
                 continue;
             }
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                skipped_large.push(rel_path(workspace, &path));
+            } else if kind.is_dir() {
                 if !name.starts_with('.') || name == ".rustyharness" {
                     stack.push(path);
                 }
-            } else if path.is_file() && files.len() < MAX_PREIMAGE_FILES {
+            } else if kind.is_file() && files.len() < MAX_PREIMAGE_FILES {
                 let rel = rel_path(workspace, &path);
                 match std::fs::metadata(&path) {
                     Ok(meta) if meta.len() <= MAX_PREIMAGE_BYTES => {
@@ -351,6 +370,20 @@ pub fn restore_latest(
             "no checkpoint for session {session_id}"
         )));
     };
+    if dir.join("post/manifest.json").is_file() {
+        let conflicts = crate::snapshot::conflicts(workspace, &dir)?;
+        if !conflicts.is_empty() {
+            return Ok(UndoReport {
+                conflicts,
+                ..UndoReport::default()
+            });
+        }
+        let restored = crate::snapshot::restore(workspace, &dir)?;
+        return Ok(UndoReport {
+            restored,
+            ..UndoReport::default()
+        });
+    }
     match checkpoint.kind {
         CheckpointKind::Git { .. } => restore_git(workspace, &dir, &checkpoint),
         CheckpointKind::PreImages { .. } => restore_preimages(workspace, &dir, &checkpoint),
@@ -358,6 +391,8 @@ pub fn restore_latest(
 }
 
 fn restore_git(workspace: &Path, dir: &Path, checkpoint: &Checkpoint) -> Result<UndoReport> {
+    // Legacy checkpoints did not have post-turn snapshots. Retain their
+    // best-effort pre-image restore behavior for backwards compatibility.
     let CheckpointKind::Git {
         untracked,
         preimages,
@@ -527,6 +562,27 @@ mod tests {
     }
 
     #[test]
+    fn finalized_non_git_checkpoint_uses_verified_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        write(&ws, "keep.txt", "original\n");
+        let checkpoints = root.path().join("checkpoints");
+        capture(&ws, &checkpoints, "sess", 1).unwrap();
+        let checkpoint_dir = latest(&checkpoints, "sess").unwrap().1;
+        write(&ws, "keep.txt", "edited\n");
+        write(&ws, "created.txt", "new\n");
+        crate::snapshot::finalize(&ws, &checkpoint_dir).unwrap();
+        let report = restore_latest(&ws, &checkpoints, "sess").unwrap();
+        assert!(!report.refused(), "{:?}", report.conflicts);
+        assert_eq!(
+            fs::read_to_string(ws.join("keep.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(!ws.join("created.txt").exists());
+    }
+
+    #[test]
     fn retention_keeps_last_five() {
         let root = tempfile::tempdir().unwrap();
         let ws = root.path().join("ws");
@@ -544,5 +600,49 @@ mod tests {
     fn restore_without_checkpoint_is_an_error() {
         let root = tempfile::tempdir().unwrap();
         assert!(restore_latest(root.path(), root.path(), "none").is_err());
+    }
+
+    #[test]
+    fn finalized_git_checkpoint_restores_create_edit_and_delete() {
+        let (_dir, path) = init_repo();
+        let repo = git2::Repository::open(&path).unwrap();
+        write(&path, "a.txt", "one\n");
+        write(&path, "deleted.txt", "keep me\n");
+        commit_all(&repo, "initial");
+        let checkpoints = tempfile::tempdir().unwrap();
+        capture(&path, checkpoints.path(), "sess", 1).unwrap();
+        let checkpoint_dir = latest(checkpoints.path(), "sess").unwrap().1;
+        write(&path, "a.txt", "two\n");
+        fs::remove_file(path.join("deleted.txt")).unwrap();
+        write(&path, "created.txt", "new\n");
+        crate::snapshot::finalize(&path, &checkpoint_dir).unwrap();
+        let report = restore_latest(&path, checkpoints.path(), "sess").unwrap();
+        assert!(!report.refused(), "{:?}", report.conflicts);
+        assert_eq!(fs::read_to_string(path.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            fs::read_to_string(path.join("deleted.txt")).unwrap(),
+            "keep me\n"
+        );
+        assert!(!path.join("created.txt").exists());
+    }
+
+    #[test]
+    fn finalized_git_checkpoint_refuses_unrelated_changes() {
+        let (_dir, path) = init_repo();
+        let repo = git2::Repository::open(&path).unwrap();
+        write(&path, "a.txt", "one\n");
+        commit_all(&repo, "initial");
+        let checkpoints = tempfile::tempdir().unwrap();
+        capture(&path, checkpoints.path(), "sess", 1).unwrap();
+        let checkpoint_dir = latest(checkpoints.path(), "sess").unwrap().1;
+        write(&path, "a.txt", "turn edit\n");
+        crate::snapshot::finalize(&path, &checkpoint_dir).unwrap();
+        write(&path, "a.txt", "unrelated edit\n");
+        let report = restore_latest(&path, checkpoints.path(), "sess").unwrap();
+        assert!(report.refused());
+        assert_eq!(
+            fs::read_to_string(path.join("a.txt")).unwrap(),
+            "unrelated edit\n"
+        );
     }
 }

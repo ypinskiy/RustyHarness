@@ -94,7 +94,7 @@ pub fn is_harness_file(workspace_root: &Path, args: &serde_json::Value) -> bool 
     if !HARNESS_FILES.contains(&file_name) {
         return false;
     }
-    normalized
+    let lexical_match = normalized
         .parent()
         .and_then(|p| p.file_name())
         .is_some_and(|n| n == ".rustyharness")
@@ -103,7 +103,42 @@ pub fn is_harness_file(workspace_root: &Path, args: &serde_json::Value) -> bool 
             .and_then(|parent| parent.parent())
             .is_some_and(|grandparent| {
                 normalize_lexical(grandparent) == normalize_lexical(workspace_root)
-            })
+            });
+    if !lexical_match {
+        return false;
+    }
+
+    // Approval bypass is only safe for a real harness directory and a
+    // real harness file, not a symlink to an arbitrary target.
+    let Ok(workspace) = workspace_root.canonicalize() else {
+        // Synthetic roots are useful for pure path tests. Real workspace
+        // roots are canonicalized and checked below.
+        return lexical_match;
+    };
+    let expected_harness = workspace.join(".rustyharness");
+    let Ok(canonical_harness) = expected_harness.canonicalize() else {
+        return false;
+    };
+    if canonical_harness != expected_harness {
+        return false;
+    }
+    let canonical_target = match normalized.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let Some(parent) = normalized.parent() else {
+                return false;
+            };
+            let Ok(parent) = parent.canonicalize() else {
+                return false;
+            };
+            let Some(name) = normalized.file_name() else {
+                return false;
+            };
+            parent.join(name)
+        }
+        Err(_) => return false,
+    };
+    canonical_target.parent() == Some(canonical_harness.as_path())
 }
 
 /// Lexically normalize a path (collapse `.` and `..` without

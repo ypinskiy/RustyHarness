@@ -41,9 +41,13 @@ export default function FileTree({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(() => loadCollapsed());
   const [children, setChildren] = useState<Record<string, TreeEntry[]>>({});
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void load("").then(setRoot);
+    setError(null);
+    void load("")
+      .then(setRoot)
+      .catch((reason) => setError(String(reason)));
   }, []);
 
   const toggle = (entry: TreeEntry): void => {
@@ -62,9 +66,12 @@ export default function FileTree({
       return;
     }
     if (!(entry.path in children)) {
-      void load(entry.path).then((loaded) => {
-        setChildren((current) => ({ ...current, [entry.path]: loaded }));
-      });
+      void load(entry.path)
+        .then((loaded) => {
+          setChildren((current) => ({ ...current, [entry.path]: loaded }));
+          setError(null);
+        })
+        .catch((reason) => setError(String(reason)));
     }
     setExpanded((current) => new Set(current).add(entry.path));
     setCollapsed((current) => {
@@ -118,6 +125,7 @@ export default function FileTree({
   return (
     <div className="border-t border-line px-2 py-2 border-line">
       <h2 className="mb-1 px-1 text-sm font-semibold">Files</h2>
+      {error && <p role="alert" className="px-1 text-xs text-danger">{error}</p>}
       <ul>{renderEntries(root, 0)}</ul>
     </div>
   );

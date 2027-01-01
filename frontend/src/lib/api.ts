@@ -129,6 +129,7 @@ export interface ProviderView {
   name: string;
   base_url: string | null;
   default_model: string | null;
+  thinking_style: string | null;
   has_key: boolean;
   headers: Record<string, string>;
 }
@@ -409,12 +410,18 @@ export async function setApiKey(id: string, key: string): Promise<boolean> {
   return invoke("set_api_key", { id, key });
 }
 
-export async function fetchModels(input: ProviderInput): Promise<ModelInfo[]> {
-  return invoke("fetch_models", { input });
+export async function fetchModels(
+  input: ProviderInput,
+  apiKey?: string,
+): Promise<ModelInfo[]> {
+  return invoke("fetch_models", { input, apiKey });
 }
 
-export async function testConnection(input: ProviderInput): Promise<ConnectionTest> {
-  return invoke("test_connection", { input });
+export async function testConnection(
+  input: ProviderInput,
+  apiKey?: string,
+): Promise<ConnectionTest> {
+  return invoke("test_connection", { input, apiKey });
 }
 
 export async function listMcpServers(): Promise<McpServerView[]> {

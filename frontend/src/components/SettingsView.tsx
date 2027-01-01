@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { applyTheme } from "../lib/theme";
 import {
   deleteMcpServer,
@@ -53,6 +53,21 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
   const [tab, setTab] = useState<Tab>("providers");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     void getSettings().then(setSettingsState);
@@ -72,7 +87,14 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
   };
 
   return (
-    <div role="dialog" aria-label="Settings" className="p-4">
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+      tabIndex={-1}
+      className="p-4"
+    >
       <div className="mb-3 flex items-center">
         <h1 className="text-lg font-semibold">Settings</h1>
         <button
@@ -185,6 +207,7 @@ function ProvidersTab({
       name: provider.name,
       base_url: provider.base_url,
       default_model: provider.default_model,
+      thinking_style: provider.thinking_style,
       headers: provider.headers ?? {},
     });
     setApiKeyValue("");
@@ -194,7 +217,7 @@ function ProvidersTab({
 
   const doFetchModels = async () => {
     try {
-      const found = await fetchModels(form);
+      const found = await fetchModels(form, apiKey.trim() || undefined);
       setModels(found);
       setTestResult(`${found.length} model(s) fetched`);
     } catch (err) {
@@ -203,7 +226,7 @@ function ProvidersTab({
   };
 
   const doTest = async () => {
-    const result = await testConnection(form);
+    const result = await testConnection(form, apiKey.trim() || undefined);
     setTestResult(result.ok ? result.detail : `Connection failed: ${result.detail}`);
   };
 

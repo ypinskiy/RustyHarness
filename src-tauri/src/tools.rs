@@ -62,12 +62,15 @@ impl ToolState {
         for spec in &self.mcp_tools {
             let name = format!("mcp:{}:{}", spec.server_id, spec.definition.name);
             if !self.disabled.contains(&name) {
-                registry.register(Arc::new(mcp::McpTool::new(
-                    &spec.server_id,
-                    spec.client.clone(),
-                    spec.definition.clone(),
-                    spec.version.clone(),
-                )));
+                registry.register(Arc::new(
+                    mcp::McpTool::new(
+                        &spec.server_id,
+                        spec.client.clone(),
+                        spec.definition.clone(),
+                        spec.version.clone(),
+                    )
+                    .with_truncation(self.truncation),
+                ));
             }
         }
         registry
@@ -150,11 +153,10 @@ pub fn builtin_source_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
 /// the crate default).
 #[must_use]
 pub fn truncation_config_from_cap(cap: usize) -> tools::TruncationConfig {
-    let mut config = tools::TruncationConfig::default();
-    if cap > 0 {
-        config.max_bytes = cap;
+    tools::TruncationConfig {
+        max_bytes: if cap == 0 { usize::MAX } else { cap },
+        ..tools::TruncationConfig::default()
     }
-    config
 }
 
 /// Load all tools. Never fails: seeding/discovery/MCP problems

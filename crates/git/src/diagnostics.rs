@@ -105,11 +105,26 @@ impl DiagnosticsResult {
     /// head-and-tail truncated per §3.25. `None` on pass.
     #[must_use]
     pub fn failure_text(&self) -> Option<String> {
-        if self.passed() {
+        self.failure_text_with_warnings(false)
+    }
+
+    /// Return failure output, or warning output when explicitly enabled.
+    #[must_use]
+    pub fn failure_text_with_warnings(&self, include_warnings: bool) -> Option<String> {
+        let combined = format!("{}{}", self.stdout, self.stderr);
+        let has_warnings = combined
+            .lines()
+            .any(|line| line.to_lowercase().contains("warning"));
+        if self.passed() && !(include_warnings && has_warnings) {
             return None;
         }
+        let label = if self.passed() {
+            "[Diagnostics warnings]"
+        } else {
+            "[Diagnostics failure]"
+        };
         let mut text = format!(
-            "[Diagnostics failure] `{}` {} in {}ms\n",
+            "{label} `{}` {} in {}ms\n",
             self.command.program,
             if self.timed_out {
                 "timed out".to_string()
@@ -120,7 +135,6 @@ impl DiagnosticsResult {
         );
         text.push_str(&self.command.args.join(" "));
         text.push('\n');
-        let combined = format!("{}{}", self.stdout, self.stderr);
         if !combined.trim().is_empty() {
             text.push_str(&tools::truncate_output(
                 &combined,
@@ -160,36 +174,55 @@ pub async fn run(
             cmd.env(var, value);
         }
     }
+    cmd.kill_on_drop(true);
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|source| GitError::Operation(format!("spawning {}: {source}", command.program)))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await;
-        }
-        buf
-    });
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await;
-        }
-        buf
-    });
-    let timed_out = tokio::time::timeout(Duration::from_secs(timeout_seconds), child.wait())
-        .await
-        .is_err();
-    if timed_out {
+    let max_bytes = tools::TruncationConfig::default().max_bytes;
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|pipe| tokio::spawn(async move { tools::read_capped(pipe, max_bytes).await }));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|pipe| tokio::spawn(async move { tools::read_capped(pipe, max_bytes).await }));
+    let stdout_abort = stdout_task
+        .as_ref()
+        .map(tokio::task::JoinHandle::abort_handle);
+    let stderr_abort = stderr_task
+        .as_ref()
+        .map(tokio::task::JoinHandle::abort_handle);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+    let captured = tokio::time::timeout_at(deadline, async {
+        let status = child
+            .wait()
+            .await
+            .map_err(|source| GitError::Operation(format!("waiting for diagnostics: {source}")))?;
+        let stdout = tools::execute::finish_capture(stdout_task, "stdout")
+            .await
+            .map_err(|error| GitError::Operation(error.to_string()))?;
+        let stderr = tools::execute::finish_capture(stderr_task, "stderr")
+            .await
+            .map_err(|error| GitError::Operation(error.to_string()))?;
+        Ok::<_, GitError>((status, stdout, stderr))
+    })
+    .await;
+    let (status, stdout, stderr, timed_out) = if let Ok(result) = captured {
+        let (status, stdout, stderr) = result?;
+        (Some(status), stdout, stderr, false)
+    } else {
         let _ = child.kill().await;
-    }
-    let status = child.wait().await.ok();
-    let stdout = stdout_task.await.unwrap_or_default();
-    let stderr = stderr_task.await.unwrap_or_default();
+        if let Some(handle) = stdout_abort {
+            handle.abort();
+        }
+        if let Some(handle) = stderr_abort {
+            handle.abort();
+        }
+        (None, Vec::new(), Vec::new(), true)
+    };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(DiagnosticsResult {
         command: command.clone(),

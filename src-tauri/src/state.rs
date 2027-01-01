@@ -39,6 +39,7 @@ pub struct ProviderView {
     pub name: String,
     pub base_url: Option<String>,
     pub default_model: Option<String>,
+    pub thinking_style: Option<String>,
     pub has_key: bool,
     /// Custom headers, returned so editing a provider does not
     /// silently wipe them (the edit form previously hardcoded
@@ -73,16 +74,18 @@ pub struct SettingsView {
 pub struct ActiveRun {
     pub workspace_id: Option<Uuid>,
     pub session_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
     pub token: Option<CancellationToken>,
     /// Queue-mode messages, sent in order after the turn.
-    pub queued: VecDeque<String>,
+    pub queued: VecDeque<harness_core::hooks::SteerMessage>,
     /// Steer-mode messages, injected between tool batches.
-    pub steer: VecDeque<String>,
+    pub steer: VecDeque<harness_core::hooks::SteerMessage>,
 }
 
 /// Requests blocked on a frontend answer.
 #[derive(Debug, Default)]
 pub struct PendingRequests {
+    pub run_id: Option<Uuid>,
     pub ask_user: std::collections::HashMap<PendingId, oneshot::Sender<Option<String>>>,
     pub approvals: std::collections::HashMap<PendingId, oneshot::Sender<ApprovalDecision>>,
     /// Session id the pending question belongs to (for UI state).
@@ -108,9 +111,14 @@ pub struct Backend {
     pub sessions: store::SessionStore,
     pub tools: Mutex<ToolState>,
     pub active: Mutex<ActiveRun>,
+    /// Serializes agent runs so an old task cannot save over a newer run.
+    pub run_lock: tokio::sync::Mutex<()>,
     pub pending: Mutex<PendingRequests>,
     /// model id -> context window, from probe / metadata.
     pub context_windows: Mutex<std::collections::HashMap<String, usize>>,
+    /// model id -> last probed capabilities. Overrides are applied when
+    /// capabilities are read, so saved settings always take effect.
+    pub model_capabilities: Mutex<std::collections::HashMap<String, provider::ModelCapabilities>>,
     /// Live file watcher for the selected workspace (Phase 7).
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// Launch-time MCP connection health by server id.
@@ -144,8 +152,10 @@ impl Backend {
             sessions,
             tools: Mutex::new(ToolState::empty()),
             active: Mutex::new(ActiveRun::default()),
+            run_lock: tokio::sync::Mutex::new(()),
             pending: Mutex::new(PendingRequests::default()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
+            model_capabilities: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
             mcp_health: Mutex::new(std::collections::HashMap::new()),
             last_compaction_error: Mutex::new(None),
@@ -169,8 +179,10 @@ impl Backend {
             sessions: store::SessionStore::new(sessions_root),
             tools: Mutex::new(ToolState::empty()),
             active: Mutex::new(ActiveRun::default()),
+            run_lock: tokio::sync::Mutex::new(()),
             pending: Mutex::new(PendingRequests::default()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
+            model_capabilities: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
             mcp_health: Mutex::new(std::collections::HashMap::new()),
             last_compaction_error: Mutex::new(None),

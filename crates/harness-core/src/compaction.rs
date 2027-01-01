@@ -124,19 +124,17 @@ pub fn validate_summary(text: &str, max_summary_tokens: u32) -> Result<(), Strin
     Ok(())
 }
 
-/// Resolve the effective context window (ADR 0006): probed
-/// `ModelInfo` value → user override → conservative default.
-/// The user override is a cap when set; `0` means uncapped.
+/// Resolve the effective context window. An explicit user/model
+/// override wins over a probed value; otherwise use the probe or the
+/// conservative default. `0` means no override.
 #[must_use]
 pub fn resolve_window(probed: Option<u32>, user_override: u32) -> usize {
-    let base = probed
-        .and_then(|window| usize::try_from(window).ok())
-        .unwrap_or(DEFAULT_CONTEXT_WINDOW);
     if user_override > 0 {
-        base.min(usize::try_from(user_override).unwrap_or(usize::MAX))
-    } else {
-        base
+        return usize::try_from(user_override).unwrap_or(usize::MAX);
     }
+    probed
+        .and_then(|window| usize::try_from(window).ok())
+        .unwrap_or(DEFAULT_CONTEXT_WINDOW)
 }
 
 /// A compaction plan: turns to archive and turns to keep
@@ -298,6 +296,7 @@ mod tests {
     fn window_resolution_prefers_probed_then_override_then_default() {
         assert_eq!(resolve_window(Some(128_000), 0), 128_000);
         assert_eq!(resolve_window(Some(128_000), 4_096), 4_096);
+        assert_eq!(resolve_window(Some(128_000), 256_000), 256_000);
         assert_eq!(resolve_window(None, 0), DEFAULT_CONTEXT_WINDOW);
         assert_eq!(resolve_window(None, 8_192), 8_192);
     }

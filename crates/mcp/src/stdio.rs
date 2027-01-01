@@ -93,8 +93,10 @@ impl StdioClient {
         // Drain stderr so a chatty server cannot block on a full pipe.
         if let Some(mut stderr) = child.stderr.take() {
             tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut buf).await;
+                // Diagnostics are deliberately discarded; draining to a
+                // sink prevents a chatty server from blocking on a full pipe
+                // without retaining an unbounded buffer.
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
             });
         }
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));

@@ -8,6 +8,7 @@
 pub mod checkpoint;
 pub mod diagnostics;
 pub mod repo;
+pub mod snapshot;
 
 pub use checkpoint::{
     Checkpoint, CheckpointKind, FileFingerprint, MAX_CHECKPOINTS, UndoReport, capture,
@@ -15,3 +16,4 @@ pub use checkpoint::{
 };
 pub use diagnostics::{CheckCommand, DEFAULT_TIMEOUT_SECONDS, DiagnosticsResult, detect, run};
 pub use repo::{Git2Repo, GitError, GitRepo, PathStatus, RepoStatus, Result};
+pub use snapshot::finalize as finalize_checkpoint;

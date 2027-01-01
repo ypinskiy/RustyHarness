@@ -21,6 +21,9 @@ pub trait CheckpointHook: Send + Sync {
     /// Called exactly once per turn, before the first mutating
     /// tool call executes. Read-only-only turns never trigger it.
     async fn before_first_mutation(&self, workspace_root: &Path);
+
+    /// Capture the post-turn side of a checkpoint after all tool calls.
+    async fn after_turn(&self, _workspace_root: &Path) {}
 }
 
 pub struct NoOpCheckpointHook;
@@ -78,17 +81,23 @@ impl AskUserHandler for CancelAskUser {
 // Steer — inject user messages between batches (§3.33).
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+pub struct SteerMessage {
+    pub text: String,
+    pub attachments: Vec<crate::loop_::Attachment>,
+}
+
 pub trait SteerSource: Send + Sync {
     /// Poll for queued steer messages. Called between tool batches,
     /// never mid-stream. Returned messages are appended with
     /// `steered: true` and included in the next model request.
-    fn poll_steer(&self) -> Vec<String>;
+    fn poll_steer(&self) -> Vec<SteerMessage>;
 }
 
 pub struct NoSteer;
 
 impl SteerSource for NoSteer {
-    fn poll_steer(&self) -> Vec<String> {
+    fn poll_steer(&self) -> Vec<SteerMessage> {
         Vec::new()
     }
 }
@@ -159,15 +168,21 @@ impl CompactionHook for NoOpCompaction {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    UserMessage {
+        message: crate::model::Message,
+    },
     TextDelta {
+        message_id: String,
         text: String,
         started_at: chrono::DateTime<Utc>,
     },
     ThinkingDelta {
+        message_id: String,
         text: String,
         started_at: chrono::DateTime<Utc>,
     },
     ToolCallStarted {
+        message_id: String,
         id: String,
         tool: String,
         args: serde_json::Value,
@@ -175,10 +190,12 @@ pub enum StreamEvent {
         started_at: chrono::DateTime<Utc>,
     },
     ToolCallFinished {
+        message_id: String,
         id: String,
         status: crate::model::ToolCallStatus,
         result: String,
         is_error: bool,
+        redacted: bool,
         duration_ms: u64,
         finished_at: chrono::DateTime<Utc>,
     },

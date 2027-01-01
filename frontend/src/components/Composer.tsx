@@ -14,10 +14,11 @@ interface ComposerProps {
   running: boolean;
   onSend: (text: string, attachments: Attachment[]) => void;
   onStop: () => void;
-  onEnqueue: (text: string) => void;
-  onSteer: (text: string) => void;
+  onEnqueue: (text: string, attachments: Attachment[]) => void;
+  onSteer: (text: string, attachments: Attachment[]) => void;
   onDequeue: (index: number) => void;
   onPickFiles: (query: string) => Promise<string[]>;
+  onAttachFile: (path: string) => Promise<Attachment>;
 }
 
 const STEER_KEY = "rustyharness.steer-mode";
@@ -34,6 +35,7 @@ export default function Composer({
   onSteer,
   onDequeue,
   onPickFiles,
+  onAttachFile,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -74,12 +76,12 @@ export default function Composer({
     setSteerState(result.state);
     if (result.sendNow) {
       if (steerState.mode === "steer" && running) {
-        onSteer(trimmed);
+        onSteer(trimmed, attachments);
       } else {
         onSend(trimmed, attachments);
       }
     } else if (result.queuedText) {
-      onEnqueue(result.queuedText);
+      onEnqueue(result.queuedText, attachments);
     }
     setText("");
     setAttachments([]);
@@ -89,6 +91,10 @@ export default function Composer({
   const addFiles = (files: FileList | null): void => {
     if (!files) return;
     for (const file of Array.from(files)) {
+      if (file.size > 1_000_000) {
+        setError(`${file.name}: file exceeds the 1 MB attachment limit`);
+        continue;
+      }
       void file.text().then((content) => {
         const refusal = binaryRefusal(file.name, content);
         if (refusal) {
@@ -100,13 +106,28 @@ export default function Composer({
     }
   };
 
-  const chooseFile = (path: string): void => {
-    void fetch(`file://${path}`).catch(() => undefined);
-    setText((current) => {
-      const at = current.lastIndexOf("@");
-      return `${current.slice(0, at)}@${path} `;
-    });
+  const chooseFile = async (path: string): Promise<void> => {
     setPickerOpen(false);
+    try {
+      const attachment = await onAttachFile(path);
+      const refusal = binaryRefusal(attachment.name, attachment.content);
+      if (refusal) {
+        setError(refusal);
+        return;
+      }
+      setAttachments((current) => [...current, attachment]);
+      setText((current) => {
+        const at = current.lastIndexOf("@");
+        if (at < 0) {
+          const separator = current.length > 0 && !current.endsWith(" ") ? " " : "";
+          return `${current}${separator}@${path} `;
+        }
+        return `${current.slice(0, at)}@${path} `;
+      });
+      setError(null);
+    } catch (error) {
+      setError(String(error));
+    }
   };
 
   return (
@@ -168,7 +189,7 @@ export default function Composer({
         <ul aria-label="File picker" className="mb-2 max-h-40 overflow-auto rounded border border-line">
           {rankFiles(candidates, text.slice(text.lastIndexOf("@") + 1)).map((candidate) => (
             <li key={candidate}>
-              <button type="button" className="block w-full px-2 py-1 text-left text-sm hover:bg-surface-2" onClick={() => chooseFile(candidate)}>
+              <button type="button" className="block w-full px-2 py-1 text-left text-sm hover:bg-surface-2" onClick={() => void chooseFile(candidate)}>
                 {candidate}
               </button>
             </li>
@@ -185,6 +206,7 @@ export default function Composer({
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               submit();
             }
           }}

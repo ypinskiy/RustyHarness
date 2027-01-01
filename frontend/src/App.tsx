@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import AskUserPanel, { type AskUserPrompt } from "./components/AskUserPanel";
 import ApprovalCard from "./components/ApprovalCard";
 import ChatPane from "./components/ChatPane";
@@ -8,14 +8,13 @@ import DiffView from "./components/DiffView";
 import FileTree from "./components/FileTree";
 import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
-import SettingsView from "./components/SettingsView";
 import { compactNow, forkSession, getSettings, listThemes, resumeWarnings, type ResumeWarning, type SettingsView as AppSettings, type Theme } from "./lib/api";
 import { applyTheme } from "./lib/theme";
 import Composer from "./components/Composer";
 import Header from "./components/Header";
 import Sidebar from "./components/Sidebar";
 import type { Attachment } from "./lib/attachments";
-import { estimateTokens } from "./lib/attachments";
+import { estimateTokens, makeAttachment } from "./lib/attachments";
 import {
   addWorkspace,
   createSession,
@@ -40,6 +39,8 @@ import {
   type Workspace,
 } from "./lib/api";
 import { initialStreamState, reduceStream, type StreamEvent, type StreamState } from "./lib/reducer";
+
+const SettingsView = lazy(() => import("./components/SettingsView"));
 
 interface ApprovalPrompt {
   id: string;
@@ -187,6 +188,9 @@ export default function App(): React.JSX.Element {
       setThemeCatalog(loadedThemes);
       if (loadedSettings) {
         setSettings(loadedSettings);
+        if (loadedSettings.general.default_thinking) {
+          setThinking(loadedSettings.general.default_thinking);
+        }
         const selected = loadedThemes.find((theme) => theme.id === loadedSettings.general.theme) ?? loadedThemes[0];
         if (selected) applyTheme(selected, loadedSettings.general.theme_mode);
       }
@@ -222,38 +226,40 @@ export default function App(): React.JSX.Element {
         return;
       }
       setLastSent(text);
-      const userMessage = {
-        id: `local-${Date.now()}`,
-        role: "user" as const,
-        created_at: new Date().toISOString(),
-        steered: false,
-        blocks: [{ type: "text" as const, text }],
-      };
-      setStream((current) => ({ ...current, messages: [...current.messages, userMessage] }));
       const channel = new Channel<StreamEvent>();
       channel.onmessage = (event) => {
         setStream((current) => reduceStream(current, event));
         if (event.type === "turn_done") {
           setStatus(`Turn done (${event.status})`);
+          void loadSession(workspaceId, sessionId)
+            .then(setSession)
+            .catch((error) => setStatus(`Could not refresh session: ${String(error)}`));
+          void refreshSessions(workspaceId);
         }
       };
       const approvalChannel = new Channel<ApprovalPrompt>();
       approvalChannel.onmessage = (prompt) => setApproval(prompt);
       const askUserChannel = new Channel<AskUserPrompt>();
       askUserChannel.onmessage = (prompt) => setAskUser(prompt);
-      await invoke("send_message", {
-        channel,
-        approvalChannel,
-        askUserChannel,
-        sessionId,
-        text,
-        providerId,
-        model,
-        thinking,
-        attachments,
-      });
+      try {
+        await invoke("send_message", {
+          channel,
+          approvalChannel,
+          askUserChannel,
+          sessionId,
+          text,
+          providerId,
+          model,
+          thinking,
+          attachments,
+        });
+      } catch (error) {
+        const message = String(error);
+        setStream((current) => ({ ...current, running: false, lastError: message }));
+        setStatus(`Could not send message: ${message}`);
+      }
     },
-    [model, providerId, sessionId, thinking, workspaceId],
+    [model, providerId, refreshSessions, sessionId, thinking, workspaceId],
   );
 
   const handleSelectWorkspace = useCallback(
@@ -398,6 +404,7 @@ export default function App(): React.JSX.Element {
         }
       />
       {showSettings && (
+        <Suspense fallback={<div className="p-4 text-sm">Loading settings…</div>}>
         <SettingsView
           onClose={() => setShowSettings(false)}
           onSaved={() => {
@@ -426,6 +433,7 @@ export default function App(): React.JSX.Element {
           }}
           workspaceId={workspaceId}
         />
+        </Suspense>
       )}
       {!showSettings && (
       <div className="flex flex-1 overflow-hidden">
@@ -465,6 +473,7 @@ export default function App(): React.JSX.Element {
         >
           {workspaceId && (
             <FileTree
+              key={workspaceId}
               load={async (path) => invoke("list_tree", { workspaceId, path })}
               edited={editedPaths}
               modified={modifiedPaths}
@@ -547,12 +556,21 @@ export default function App(): React.JSX.Element {
             running={stream.running}
             onSend={(text, attachments) => void handleSend(text, attachments)}
             onStop={() => void invoke("cancel_run")}
-            onEnqueue={(text) => void invoke("enqueue_message", { text })}
-            onSteer={(text) => void invoke("steer_message", { text })}
+            onEnqueue={(text, attachments) =>
+              void invoke("enqueue_message", { text, attachments })
+            }
+            onSteer={(text, attachments) =>
+              void invoke("steer_message", { text, attachments })
+            }
             onDequeue={(index) => void invoke("dequeue_message", { index })}
             onPickFiles={async (query) =>
               workspaceId ? listFiles(workspaceId, query) : []
             }
+            onAttachFile={async (path) => {
+              if (!workspaceId) throw new Error("Select a workspace first");
+              const content = await invoke<string>("read_attachment", { workspaceId, path });
+              return makeAttachment(path, content);
+            }}
           />
           <footer className="border-t border-line px-4 py-1 text-xs text-muted border-line">
             {status}

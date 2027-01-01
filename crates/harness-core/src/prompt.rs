@@ -9,13 +9,14 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use skills::Activation;
 
 pub const DEFAULT_FILE_CAP_CHARS: usize = 8_000;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PromptSources {
     /// Hand-authored context files, in injection order
     /// (global first, then project; Phase 4 discovery).
@@ -29,15 +30,30 @@ pub struct PromptSources {
     /// Contents of `.rustyharness/SCRATCH.md`, if seeded.
     pub scratch_file: Option<String>,
     pub file_cap_chars: usize,
+    /// Registry used by the internal `load_skill` tool. Keeping the
+    /// registry with the prompt sources ensures the tool and prompt see
+    /// exactly the same discovery snapshot.
+    pub skill_registry: Option<Arc<skills::SkillRegistry>>,
+}
+
+impl Default for PromptSources {
+    fn default() -> Self {
+        Self {
+            context_files: Vec::new(),
+            always_on_skills: Vec::new(),
+            available_skills: Vec::new(),
+            project_file: None,
+            scratch_file: None,
+            file_cap_chars: DEFAULT_FILE_CAP_CHARS,
+            skill_registry: None,
+        }
+    }
 }
 
 impl PromptSources {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            file_cap_chars: DEFAULT_FILE_CAP_CHARS,
-            ..Default::default()
-        }
+        Self::default()
     }
 }
 
@@ -129,6 +145,34 @@ pub fn build_system_prompt(sources: &PromptSources) -> String {
 /// catalog only (PLAN §3.2, §3.3, §3.17).
 #[must_use]
 pub fn load_prompt_sources(global_dir: &Path, workspace_root: &Path) -> PromptSources {
+    load_prompt_sources_with_limits(
+        global_dir,
+        workspace_root,
+        skills::DEFAULT_CONTEXT_BUDGET_BYTES,
+        DEFAULT_FILE_CAP_CHARS,
+    )
+}
+
+/// Load prompt sources with explicit context/file budgets. A zero
+/// context budget means the crate default; individual files are always
+/// capped so a single large file cannot exhaust the prompt.
+#[must_use]
+pub fn load_prompt_sources_with_limits(
+    global_dir: &Path,
+    workspace_root: &Path,
+    context_budget_bytes: usize,
+    file_cap_chars: usize,
+) -> PromptSources {
+    let context_budget_bytes = if context_budget_bytes == 0 {
+        skills::DEFAULT_CONTEXT_BUDGET_BYTES
+    } else {
+        context_budget_bytes
+    };
+    let file_cap_chars = if file_cap_chars == 0 {
+        DEFAULT_FILE_CAP_CHARS
+    } else {
+        file_cap_chars
+    };
     let disabled = skills::load_disabled(global_dir);
     let extension_report = extensions::discover(global_dir);
     let skill_roots: Vec<(String, PathBuf)> = extension_report
@@ -155,11 +199,11 @@ pub fn load_prompt_sources(global_dir: &Path, workspace_root: &Path) -> PromptSo
         .collect();
     let report =
         skills::discover_with_extensions(global_dir, workspace_root, &disabled, &skill_roots);
-    let registry = skills::SkillRegistry::from_report(&report);
+    let registry = Arc::new(skills::SkillRegistry::from_report(&report));
     let context = skills::load_context_with_extensions(
         global_dir,
         workspace_root,
-        skills::DEFAULT_CONTEXT_BUDGET_BYTES,
+        context_budget_bytes,
         &context_roots,
     );
     let (project_file, scratch_file) = skills::read_project_files(workspace_root);
@@ -181,7 +225,8 @@ pub fn load_prompt_sources(global_dir: &Path, workspace_root: &Path) -> PromptSo
             .collect(),
         project_file,
         scratch_file,
-        file_cap_chars: DEFAULT_FILE_CAP_CHARS,
+        file_cap_chars,
+        skill_registry: Some(registry),
     }
 }
 
@@ -236,6 +281,7 @@ mod tests {
             project_file: Some("Project overview".into()),
             scratch_file: Some("found X".into()),
             file_cap_chars: 8000,
+            skill_registry: None,
         };
         let prompt = build_system_prompt(&sources);
         assert!(prompt.contains("Harness-managed project files"));
