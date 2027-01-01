@@ -191,7 +191,6 @@ fn write_creates_parents_and_edit_requires_unique_match() {
     assert!(content(&dup).contains("unique"), "{}", content(&dup));
 }
 
-#[test]
 #[cfg(unix)]
 #[test]
 fn grep_does_not_follow_directory_symlinks() {
