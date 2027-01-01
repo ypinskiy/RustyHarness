@@ -8,7 +8,7 @@ reference; this file is the execution order.
 
 - [x] Review and stage the completed review fixes and Pi-compatible todo tool.
 - [x] Create a commit on `main`.
-- [ ] Push `main` to `origin` and verify the working tree is clean.
+- [x] Push `main` to `origin` and verify the working tree is clean.
 
 ## Todo tool — current
 
