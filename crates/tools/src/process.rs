@@ -107,9 +107,10 @@ impl ProcessTreeGuard {
 
     /// Terminate and reap a Tokio child using this guard's platform
     /// process-tree mechanism.
-    pub async fn kill_tokio(&self, child: &mut TokioChild, _pid: Option<u32>, running: bool) {
+    pub async fn kill_tokio(&self, child: &mut TokioChild, pid: Option<u32>, running: bool) {
         #[cfg(windows)]
         {
+            let _ = pid;
             self.terminate(running);
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -117,7 +118,7 @@ impl ProcessTreeGuard {
         #[cfg(not(windows))]
         {
             let _ = running;
-            terminate_tokio(child, _pid).await;
+            terminate_tokio(child, pid).await;
         }
     }
 
