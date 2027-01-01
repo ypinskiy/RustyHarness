@@ -14,6 +14,18 @@ extensions, and themes are plain files under one global directory
 (ADR 0013). No account, no telemetry, no cloud sync — copying that
 directory moves the whole installation.
 
+> **Current state:** the v1 desktop workflow is implemented, including
+> session search/import, approval diff previews, workspace tool policies,
+> and model-aware token estimation. Automated Rust and frontend checks
+> pass; live provider/GUI QA remains a manual release step. Executable
+> native or WASM extension runtimes are not included in the current scope.
+
+## Requirements
+
+- Rust 1.92 or newer (the workspace declares `rust-version = "1.92"`).
+- Node.js 26.x and npm 11 or newer for the frontend.
+- The platform prerequisites for Tauri 2 and vendored `git2`.
+
 ## Install
 
 Download the installer for your platform from the latest GitHub
@@ -40,9 +52,12 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
                                 Linux: ~/.local/share/RustyHarness,
                                 macOS: ~/Library/Application Support/RustyHarness)
   config.toml                  providers, general/diagnostics/compaction
-                               settings, model overrides, [mcp.servers.*]
-  workspaces.json              registered workspaces
+                               settings, model overrides, tokenizer,
+                               and [mcp.servers.*]
+  workspaces.json              registered workspaces and per-workspace
+                               tool policies
   tools/                       every tool is a folder here (ADR 0008)
+  tools-disabled.json          global tool enable/disable state
   skills/                      global skills (SKILL.md)
   context/                     global context files
   extensions/                  global declarative extensions (PLAN §3.4)
@@ -50,48 +65,62 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   disabled-skills.json         skill enable/disable state
   themes/                      app theme files (default, frosted-glass, …)
   sessions/<workspace-id>/     session JSON files
-  checkpoints/<session-id>/    last N checkpoints per session (default 5, ADR 0010)
+  checkpoints/<session-id>/    last N verified checkpoints per session
+                               (default 5, ADR 0010)
 
-<workspace>/.rustyharness/     PROJECT.md, TODO.md, SCRATCH.md,
-                               skills/, context/ (git-excluded)
+<workspace>/.rustyharness/     PROJECT.md, TODO.md, SCRATCH.md
+                               (git-excluded), plus skills/ and context/
 ```
 
 ## Features
 
-- **Sessions** — new/resume/fork/export (Markdown, JSON, JSONL),
-  per-turn token footers, session stats (in/out, active time
-  excluding approval waits), and a resume banner when a tool's
-  version changed, was disabled, or was removed (§3.32).
+- **Sessions** — new/resume/rename/fork, title and transcript search,
+  JSON import, and export (Markdown, JSON, JSONL). Exports retain
+  archived compaction messages; the UI includes per-turn token
+  footers, session stats (in/out, active time excluding approval
+  waits), and resume warnings when a tool's version changed, was
+  disabled, or was removed (§3.32).
+- **Workspaces** — stable IDs, renameable display names, project files,
+  and per-workspace tool enable/approval overrides that inherit global
+  settings when left unset.
 - **Skills & context** — global + per-project discovery, always-on
   and on-demand activation; harness-managed PROJECT.md / TODO.md /
   SCRATCH.md kept in the system prompt.
 - **Tools** — folder-based, subprocess-executed, schema-validated,
-  approval-gated (with an auto-approve setting); built-ins (read,
-  write, edit, glob, grep, list_dir, shell) seeded at first launch
-  and editable/restorable; drop-in custom tools after a restart.
-  Read-only calls run in parallel; huge outputs are truncated with
-  an "N lines omitted" marker.
+  approval-gated tools with global and per-workspace policies. Built-ins
+  (read, write, edit, glob, grep, list_dir, shell) are seeded at first
+  launch and editable/restorable. Discovery runs at startup and is
+  refreshed when Tools settings are opened; each run builds a fresh
+  registry. Read-only calls run in parallel and huge outputs are
+  truncated with an "N lines omitted" marker.
+- **Approvals** — collapsed cards show the exact arguments and, for
+  `write`/`edit`, a unified diff preview when it can be computed safely.
 - **Verification gate** — a turn that mutates files must run a
   configured verification tool (e.g. a test runner); otherwise the
   turn footer shows a "Tests not confirmed" badge.
-- **Git** — sidebar status (branch, ahead/behind, staged/unstaged/
-  untracked), expandable diffs, checkpoints before the first
-  mutation of a turn, one-click undo.
+- **Git & undo** — sidebar status (branch, ahead/behind, staged/
+  unstaged/untracked), expandable diffs, checkpoints before the first
+  mutation of a turn, verified pre/post snapshots, conflict-refusing
+  restore, and one-click undo.
 - **Diagnostics** — auto-detected check commands (cargo, npm run build,
   tsc, pytest, go, Maven, Gradle) run after edits; failures are
   injected into the agent's next request.
 - **Compaction** — estimate-first, archive-never-delete (ADR 0006):
   automatic at a configurable threshold, manual via "Compact now".
+  The configurable tokenizer uses model-aware BPE (`auto`,
+  `cl100k_base`, `o200k_base`) with a `char` fallback for context and
+  compaction estimates; provider usage is recorded for token statistics.
 - **MCP** — stdio and Streamable HTTP servers surfaced as
-  `mcp:<server>:<tool>`.
+  `mcp:<server>:<tool>`, with editable environment variables and headers.
 - **Safety** — tool results containing detected key/token pairs are
-  redacted and shown with a red border.
+  redacted and shown with a red border; bundled file tools enforce
+  workspace confinement.
 - **Themes** — bundled `default` and `Dark Frosted Glass` themes
   (design-token JSON, light/dark); drop your own files into
   `themes/` and switch them from Settings → General.
 - **Thinking, approvals, ask-user, steer** — thinking cards with
-  live elapsed times, collapsed approval cards with exact commands,
-  pausing questions, and a Queue/Steer composer toggle.
+  live elapsed times, pausing questions, and a Queue/Steer composer
+  toggle.
 
 ## Documentation
 
@@ -116,7 +145,9 @@ cargo tauri dev                          # desktop app (Windows: spikes\run.cmd)
 cargo test --workspace                   # Rust tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
+cargo audit
 cd frontend && npm test && npm run lint && npx tsc -b
+cd frontend && npm audit
 ```
 
 ## License

@@ -1,10 +1,11 @@
 # RustyHarness — Plan
 
-> Status: **Greenfield.** Repo is empty (no code, no `Cargo.toml`, no Rust
-> toolchain installed on this Windows host yet). This document is the
-> target design; `TODO.md` is the ordered investigation/build checklist
-> that implements it. Where a choice is marked *decision gate*, the TODO
-> Phase 0 spike decides it before significant code is written.
+> Status: **v1 implemented; hardening and documentation pass complete.**
+> The repository now contains the Tauri/Rust backend and React frontend
+> described below. This document records both the design and the current
+> behavior; `TODO.md` tracks implementation and manual QA. Future work and
+> non-goals are labeled explicitly. Live provider/GUI QA remains a manual
+> release step.
 
 ## 1. Overview
 
@@ -27,7 +28,7 @@ Core ideas:
   files/directories that the user can edit by hand. Sessions can be
   exported to Markdown/JSON.
 - **Coding is the job.** Every tool — including `read`, `edit`,
-  `write`, `search`, and `shell` — is a folder in the global tools
+  `write`, `grep`/`glob`, and `shell` — is a folder in the global tools
   directory, pre-seeded at install time and fully editable by the user
   (§3.16); per-workspace git status + diffs and project-level
   skills/context make it a coding tool first, a generic chat client
@@ -38,10 +39,10 @@ Core ideas:
 - Native/non-OpenAI provider APIs (Anthropic, Gemini, …) — later, behind
   the same provider trait.
 - Multiplayer / cloud sync of sessions or workspaces.
-- Running arbitrary native extension code (extensions start manifest-only;
-  see §4.6). Tools are executed from the tools folder (§3.16) —
-  built-ins are pre-seeded folders there, and the user can add or
-  edit any of them.
+- Executable extension runtimes (native or WASM) are outside the current
+  v1 scope; extensions are declarative manifests only (see §4.6). Tools
+  are executed from the tools folder (§3.16) — built-ins are pre-seeded
+  folders there, and the user can add or edit any of them.
 - IDE integration (LSP, debugger, inline completions).
 - Mobile / web deployment.
 
@@ -60,10 +61,10 @@ Core ideas:
    turns are compacted into a summary automatically, recent work stays
    verbatim, and the user can see exactly what was compacted and why.
 
-## 2. Recommended architecture
+## 2. Architecture
 
-**Decision (recommended, confirm in Phase 0): Tauri 2 desktop app —
-Rust backend + TypeScript/React frontend.**
+**Decision: Tauri 2 desktop app — Rust backend + TypeScript/React
+frontend (implemented).**
 
 | Layer | Choice | Why |
 |---|---|---|
@@ -92,27 +93,32 @@ Alternatives considered:
 ├─────────────────────────────────────────────────────────────┤
 │  harness-core: agent loop, message/tool-call model, prompts, compaction │
 │  provider:     OpenAI-compatible client, streaming, models  │
-│  tools:        all tools are folders in global tools/ (launch scan) │
+│  tools:        folder discovery/refresh + subprocess registry │
 │  skills/context: discovery, precedence, injection           │
-│  store:        workspaces, sessions, config, export         │
-│  git:          status + diff (git2, fallback: git CLI)      │
-│  extensions:   global discovery + manifest handling         │
+│  store:        workspaces, sessions, config, search, export │
+│  git:          status + diff + verified checkpoints (git2)  │
+│  mcp:          stdio + Streamable HTTP tool clients         │
+│  themes:       manifest discovery + seeded design tokens    │
+│  extensions:   global declarative manifest handling         │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-Proposed Cargo workspace layout:
+Current Cargo workspace layout:
 
 ```
 Cargo.toml                    # workspace root
 crates/
-  harness-core/   # types, agent loop, prompts
+  harness-core/   # types, agent loop, prompts, BPE token estimation
   provider/       # OpenAI-compatible client + streaming
   tools/          # tool discovery, registry & subprocess execution
-  store/          # workspaces, sessions, config, export
+  store/          # workspaces, sessions, config, search, import, export
   skills/         # skills + context discovery (global/project)
-  git/            # git status/diff abstraction
-  extensions/     # extension manifest discovery
+  git/            # git status/diff/checkpoints (git2)
+  mcp/            # stdio + Streamable HTTP JSON-RPC clients
+  themes/         # theme discovery + embedded default themes
+  extensions/     # declarative extension manifest discovery
   builtin-tools/  # seed tool folders: one binary + tool.json per tool
+themes/           # default.json and frosted-glass.json design tokens
 src-tauri/        # Tauri shell, commands, event plumbing
 frontend/         # React + Vite app
 docs/adr/         # Architecture Decision Records from Phase 0
@@ -128,8 +134,8 @@ docs/adr/         # Architecture Decision Records from Phase 0
   its sessions, git status, and loaded skills/context. Below the
   sessions is the expandable workspace file tree (§3.28), and above
   the chat the collapsed Project Summary (§3.17).
-- Each workspace shows: name (folder name, renameable), session count,
-  git branch + dirty indicator when applicable.
+- Each workspace shows a renameable display name. The active workspace's
+  git branch + dirty indicator is shown in the Git section.
 - Last-opened workspace is restored on launch.
 
 ### 3.2 Skills — global + per-project
@@ -169,8 +175,9 @@ docs/adr/         # Architecture Decision Records from Phase 0
   Extensions never execute code: all executable tools live in the
   tools folder (§3.16), not in extensions.
 - Extensions are listed, enable/disable-able, and contribute to the same
-  skills/context discovery as user files. Sandboxed WASM extensions are
-  the v2 direction (decision gate in Phase 0).
+  skills/context discovery as user files. Native and WASM extension
+  execution are outside the current v1 scope; no executable extension
+  runtime is included.
 
 ### 3.5 Expand / collapse thinking sections
 
@@ -216,10 +223,11 @@ docs/adr/         # Architecture Decision Records from Phase 0
 - Per-session export via save dialog, in three formats:
   - **Markdown** — human-readable transcript (thinking, tool calls, and
     compaction summaries as collapsible `<details>` sections, with elapsed
-    times shown underneath each action).
+    times shown underneath each action), plus an archived-messages section.
   - **JSON** — full structured session (messages, blocks, model,
-    timestamps, workspace).
-  - **JSONL** — one message per line, for scripting / analysis.
+    timestamps, workspace, and `archived_messages`).
+  - **JSONL** — one message per line, including archived messages with an
+    `archived` flag, for scripting / analysis.
 - Export includes session title, workspace, provider/model, and
   timestamps. Exporting is read-only; it never mutates the session.
 
@@ -230,10 +238,11 @@ docs/adr/         # Architecture Decision Records from Phase 0
   full transcript, including thinking blocks, tool calls, and any
   compaction state (summary + archived turns, §3.13).
 - Sidebar session list per workspace: title (auto-generated from the
-  first prompt, renameable), updated time, model used.
-- Delete / rename / fork (§3.30). Switching sessions mid-stream stops
-  or keeps the current run — decided in Phase 6 (default: switching
-  cancels the run cleanly and persists what streamed so far). Resuming
+  first prompt, renameable). Search covers titles and message/tool
+  content, including archived messages; JSON imports receive a fresh
+  session ID and are scoped to the active workspace.
+- Delete / rename / fork (§3.30). Switching sessions mid-stream cancels
+  the current run cleanly and persists what streamed so far. Resuming
   warns if tools used by the session have since changed version
   (§3.32).
 
@@ -264,7 +273,7 @@ docs/adr/         # Architecture Decision Records from Phase 0
 
 ### 3.12 Switch model and thinking level
 
-- Composer header shows the active provider + model and a **thinking
+- App header shows the active provider + model and a **thinking
   level** control, switchable at any time; the new setting applies to
   the next turn (never mid-stream).
 - Thinking levels (normalized): `Off`, `Low`, `Medium`, `High`, `Max`.
@@ -288,8 +297,10 @@ verbatim, so the session can continue without starting over.
 - **When:** checked **before each model request** (never mid-stream or
   mid tool-call loop). If the estimated context size crosses the
   configured threshold, compaction runs first and the request is then
-  built from the compacted history. Also available **manually** from the
-  composer header / session menu ("Compact now"), regardless of the
+  built from the compacted history. The estimate uses the configured
+  model-aware BPE tokenizer (or the `char` fallback); provider usage is
+  recorded for per-turn/session statistics. Also available **manually**
+  from the app header / session menu ("Compact now"), regardless of the
   threshold.
 - **What is preserved:** the most recent N turns verbatim (configurable,
   §3.14), plus whatever the summary is instructed to retain — see §4.7.
@@ -325,8 +336,8 @@ interrupts a run in progress.
 - **Enable compaction** — master on/off switch.
 - **Trigger threshold** — compact when the estimated context reaches
   this percentage of the model's context window (default 80%; range
-  50–95%). The estimate uses provider-reported usage when available,
-  falling back to a character-based estimate (§4.7).
+  50–95%). The estimate uses the configured BPE tokenizer or `char`
+  estimate (§4.7); provider-reported usage is used for token statistics.
 - **Keep last N turns verbatim** — default 4 (range 1–20). These are
   never summarized.
 - **Maximum summary length** — cap on the generated summary (default
@@ -336,9 +347,9 @@ interrupts a run in progress.
 - **Preserve in summary** — toggles for what the compaction prompt must
   retain: open tasks, files changed, decisions, errors / failed tool
   calls, pending tool results (all on by default).
-- **Manual compaction** — "Compact now" button in the session header
+- **Manual compaction** — "Compact now" button in the app header
   (disabled when there is nothing to compact or a run is active).
-- **Visibility:** the session header shows the last compaction
+- **Visibility:** the app header shows the last compaction
   ("Compacted 12 turns · 42s ago · 38k → 2k tokens (est.)") and the
   current estimated context usage, so compaction is never a surprise.
 
@@ -395,19 +406,21 @@ subprocess executor (§4.9).
   an update only adds built-in tools that did not exist before. A
   deleted built-in can be brought back from Settings → Tools with
   "Restore built-in" — deleting a folder is never silently undone.
-- **Launch-time scan only:** the folder is scanned and every tool is
-  validated **once, at program launch**, before the first agent run.
-  Adding, editing, or removing a tool takes effect on the next launch
-  (restart required) — there is no file watcher and no live reload.
-  The Settings → Tools tab says so explicitly.
+- **Discovery and explicit refresh:** the folder is scanned at startup
+  before the first agent run and is scanned again when Settings → Tools
+  is opened. There is no filesystem watcher or live reload; after an
+  external folder change, refresh Tools settings or restart to load it.
+  Each agent run builds a fresh registry from the loaded snapshot, so
+  enable/disable and workspace policy changes apply to the next run.
 - **Adding a tool = adding a folder.** Drop a new `<id>/` folder with a
   valid `tool.json` and its executable into `<global-dir>/tools/` and
-  restart. No code changes, no rebuild, no config editing.
+  refresh Tools settings or restart. No code changes, no rebuild, no
+  config editing.
 - **One registry, one behaviour:** a valid tool is advertised to the
   model with its manifest description and argument schema and called
   exactly like any other (same cards, approvals, elapsed times, and
   export — §3.7). MCP servers join the same registry (§3.31). The
-  tool set is a snapshot taken at launch; a run never picks up a
+  tool set is a snapshot for each run; a run never picks up a
   half-edited tool mid-session.
 - **Safety (see §4.9):** every tool is code executed as a subprocess,
   so by default it requires approval unless its manifest declares
@@ -417,11 +430,13 @@ subprocess executor (§4.9).
 - **Visibility:** Settings → Tools lists every loaded tool — seeded
   and user-added, with version, `builtin` provenance, and any
   validation errors — and lets the user enable/disable any tool
-  (persisted; disabling takes effect immediately for the
-  already-loaded set, while new/edited files still need a restart).
-- **One exception:** `load_skill` stays a harness-internal Rust tool,
-  because it reads the in-memory skills registry; it is not a folder
-  and cannot be edited. All file/shell tools are folders.
+  (persisted; changes take effect on the next run). Global and
+  per-workspace enabled/auto-approve overrides are shown with inherit
+  options, and deleted built-ins remain visible for explicit restore.
+- **Internal exceptions:** `load_skill` and `ask_user` stay
+  harness-internal Rust tools because they use in-memory registries or
+  UI channels; they are not folders and cannot be edited. All file/shell
+  tools are folders.
 
 ### 3.17 Harness-managed project files: TODO.md, SCRATCH.md, PROJECT.md
 
@@ -496,20 +511,25 @@ Approvals are **collapsed cards**, not modals:
 - **Expanded:** the exact execution detail — full argument JSON, the
   exact shell command string, resolved paths, cwd, and timeout.
   Nothing abbreviated; the user approves precisely what will run.
+- For `write` and `edit`, the expanded card can include a unified diff
+  preview computed from the workspace file, when the path is safe and
+  the before/after content is available.
 - Pending cards show elapsed waiting time. "Allow for session" applies
   only to that tool name. Denial returns a `denied` tool result and the
   loop continues. Auto-approve (Settings) bypasses the card but still
-  logs the decision.
+  logs the decision. An explicit workspace **Ask** policy overrides
+  global auto-approve; an explicit workspace **Enabled** policy overrides
+  the global enabled setting.
 
 ### 3.21 Context usage: total vs. current
 
-The composer header shows `42k / 128k (33%)` — current estimated
+The app header shows `42k / 128k (33%)` — current estimated
 context used against the model's total window, updated after every
-model request. Source: provider-reported usage from the last response
-when available, else the `chars / 4` estimate (§4.7), labelled
-"(est.)" when estimated. Amber at ≥75%, red at ≥90%; clicking opens a
-breakdown (system prompt, skills/context, history, attachments). The
-total comes from capability probing (§3.26), a user override in
+model request. Source: the configured model-aware BPE tokenizer or `char`
+estimate (§4.7), labelled "(est.)" when estimated. Provider-reported
+usage is used for per-turn/session statistics. Amber at ≥75%, red at ≥90%;
+clicking opens a breakdown (system prompt, skills/context, history,
+attachments). The total comes from capability probing (§3.26), a user override in
 Settings, or a conservative default when unknown.
 
 ### 3.22 Attach / reference files from the chat box
@@ -529,14 +549,14 @@ Settings, or a conservative default when unknown.
 
 ### 3.23 Session stats
 
-A stats panel (session header + compact line in the sidebar list)
-shows: total tokens split into **in** and **out**, turn count, files
-changed, and **session elapsed time — active time only**, excluding
-time spent waiting for the user (between turn end and the next
-message, plus approval/question pause time during a run). The backend
-tracks active/idle intervals and persists `active_ms` / `idle_ms` and
-token totals in the session file (§5.3); the panel is live while a
-run is active and final afterwards. Stats are included in exports.
+A compact stats line in the sidebar and composer footer shows turn
+count, total tokens split into **in** and **out**, and **session elapsed
+time — active time only**, excluding time spent waiting for the user
+(between turn end and the next message, plus approval/question pause
+time during a run). The backend tracks active/idle intervals and
+persists `active_ms` / `idle_ms` and token totals in the session file
+(§5.3); the line is live while a run is active and final afterwards.
+Stats are included in exports.
 
 ### 3.24 Token usage per turn
 
@@ -544,8 +564,7 @@ Every completed turn gets a footer: `↑ 18.2k · ↓ 1.4k · 19.6k total
 · model · Took 42s` (in / out / total, model, duration). Source:
 provider usage on the stream-finish chunk when present, else an
 estimate labelled "(est.)". Persisted per turn so resume and export
-show it. This is the per-turn view of §3.21's window meter and
-§3.23's session aggregate.
+show it. This is the per-turn counterpart to §3.23's session aggregate.
 
 ### 3.25 Tool execution correctness: validate, truncate, parallelise
 
@@ -629,15 +648,17 @@ files (use undo, §3.34, for that); the UI says so.
 
 Settings → MCP tab: add servers as **stdio** (command + args + env)
 or **Streamable HTTP** (URL + headers), persisted in `config.toml`
-under `[mcp.servers.*]`. At launch — same lifecycle as the tools
-folder — the harness initializes each enabled server, discovers its
+under `[mcp.servers.*]`. At launch (MCP connections are not refreshed
+by the Tools settings refresh), the harness initializes each enabled
+server, discovers its
 tools via `list_tools`, and merges them into the registry as
 `mcp:<server>:<tool>`, going through the same pipeline as folder
 tools: approval (default mutating), argument validation, truncation,
 elapsed times, and version recording. A server that fails to connect
 at launch is disabled with an error shown in the MCP tab; the app
-still launches. Global only (no per-project MCP in v1); changes need
-a restart.
+still launches. Global only (no per-project MCP in v1); MCP connection
+changes require a restart. The MCP editor supports stdio environment
+variables and HTTP headers.
 
 ### 3.32 Tool versioning & resume warnings
 
@@ -653,8 +674,9 @@ continues with current tools.
 ### 3.34 Themes
 
 The app's visual design is data, not code. A theme is a JSON file
-in `<global-dir>/themes/` (seeded with `default.json` on first
-launch; users may drop in their own), structured like a DESIGN.md
+in `<global-dir>/themes/` (seeded with `default.json` and
+`frosted-glass.json` on first launch; users may drop in their own),
+structured like a DESIGN.md
 design system: `name`, `version`, `description`, and token groups
 `colors` (light + dark palettes), `typography`, `spacing`,
 `radius`, and `components`. The backend scans the folder at
@@ -673,15 +695,14 @@ classes. Built-in `default` reproduces the pre-themes design.
 Every user-facing behaviour that can be configured must be
 editable in Settings and persisted to `config.toml`, read at
 startup — the portability principle: copying the global
-directory moves the whole installation. Audit found
-`auto_approve_tools`, `thinking_card_default`, `steer_default`,
-`checkpoint_retention`, and `output_truncation_cap` stored but
-never honoured, `default_model`/`default_thinking` unexposed,
-and `turn_cap` / `verification_tool_names` missing entirely.
-Phase 12 wires all of them, exposes provider `thinking_style`
-overrides and full model-capability overrides, and adds a
-settings-completeness test asserting every `GeneralSettings`
-field round-trips through `set_settings`.
+directory moves the whole installation. The current settings include
+provider custom headers and thinking-style overrides, full model
+capability overrides, compaction controls, diagnostics, themes,
+`turn_cap`, `verification_tools`, and the `tokenizer` setting
+(`auto`, `cl100k_base`, `o200k_base`, or `char`). Workspace tool
+policies are stored in `workspaces.json`; global tool state is stored
+in `tools-disabled.json`. Settings round-trip tests cover the general
+configuration fields.
 
 ### 3.33 Steer mid-run
 
@@ -701,14 +722,17 @@ pauses, steered messages wait until the pause resolves.
 ### 3.34 Undo last turn (checkpoints)
 
 Before the **first mutating tool call** of a turn, the harness takes
-a checkpoint (see §4.10): a snapshot of the workspace state the turn
-may change. "Undo last turn" (session header) restores it — reverse
-patch plus file copies — and appends an "Undid turn N" note to the
-transcript. Undo is disabled when there is no checkpoint, or refused
-with a conflict warning when the working tree has unrelated changes
-since the checkpoint, rather than clobbering them. Checkpoints are
-kept for the last 5 turns per session and stored outside the
-workspace, never committed. Read-only-only turns create no checkpoint.
+a checkpoint (see §4.10): verified pre-turn and post-turn filesystem
+snapshots, with the legacy git patch/pre-image data retained for
+compatibility. "Undo last turn" (app header) restores the snapshot
+and appends an "Undid turn N" note to the transcript. Undo is disabled
+when there is no checkpoint, or refused with a conflict warning when
+the working tree has unrelated changes since the checkpoint, rather
+than clobbering them. Symlinks, unreadable directories, and non-UTF-8
+paths make a snapshot incomplete instead of being silently omitted.
+Checkpoints are kept for the last 5 turns per session and stored
+outside the workspace, never committed. Read-only-only turns create
+no checkpoint.
 
 ## 4. Key design decisions
 
@@ -740,8 +764,9 @@ written atomically (temp file + rename) after each turn. Human-readable,
 trivially portable, matches the export format. Every session file
 carries `schema_version` for migrations, per-turn token usage,
 session stats (`active_ms` / `idle_ms`, §3.23), and the tool versions
-used (§3.32). Revisit SQLite only if search across sessions or very
-large transcripts become a requirement (Phase 0/5 decision gate).
+used (§3.32). Search scans titles and both current and archived message
+content; JSON import assigns a fresh ID. SQLite remains a future option
+only if very large transcripts or scale require it.
 
 ### 4.4 Thinking-level mapping
 
@@ -763,11 +788,11 @@ tested against recorded request fixtures.
 - Every tool runs with the workspace as cwd, a timeout, and captured
   stdout/stderr capped in size. No sandboxing in v1 (documented risk);
   a sandboxed executor is a v2 item.
-- Because built-ins are subprocesses too, workspace-root confinement
-  is each tool's responsibility: it must resolve paths against the
+- Bundled file tools resolve paths against the
   `RUSTYHARNESS_WORKSPACE` environment variable / working directory
-  and reject `..` traversal. The harness passes the root; it does not
-  special-case built-ins.
+  and reject absolute paths and `..` traversal outside that root.
+  Custom subprocess tools remain responsible for their own confinement;
+  the harness passes the root and does not claim a general sandbox.
 - Markdown output is sanitized; file paths from tool calls are resolved
   against the workspace root and path-traversal outside it is blocked
   unless explicitly allowed.
@@ -782,11 +807,11 @@ tested against recorded request fixtures.
 
 ### 4.6 Extensions execution model
 
-v1 declarative-only (manifest + contributed skills/context/tool
-schemas). Executable extensions will be WASM (wasmtime or extism) so
-they run sandboxed; native dynamic libraries are rejected outright.
-The manifest format is designed now so the runtime can be added later
-without breaking existing extensions.
+Current v1 is declarative-only (manifest + contributed skills/context/
+tool references). Native and WASM extension execution are outside the
+current scope; no executable extension runtime is included. The manifest
+format remains forward-compatible if a sandboxed runtime is considered
+later.
 
 ### 4.7 Compaction design
 
@@ -794,10 +819,14 @@ without breaking existing extensions.
   request (PLAN §4.2), using the active model's context window
   (`ModelInfo.context_window`, from `/models` when the server reports
   it, else user-set in Settings, else a conservative default).
-  Token estimate: provider `usage` from the previous response when
-  available, else `chars / 4` over the serialized in-context history
-  (system prompt + skills/context + messages). Estimates are labelled
-  as estimates in the UI.
+  Token estimate: the configured tokenizer over the serialized
+  in-context history (system prompt + skills/context + messages).
+  `auto` selects `o200k_base` for recognized newer GPT models and
+  `cl100k_base` otherwise; `char` retains the legacy chars/4 fallback.
+  BPE initialization failure also falls back to chars/4. Provider
+  `usage` is recorded for per-turn/session statistics, while current
+  context and compaction estimates remain tokenizer-based. Estimates
+  are labelled as estimates in the UI.
 - **Summarization is a separate, non-tool-calling request** using the
   same `ChatProvider` trait, with a versioned compaction prompt
   (kept in `harness-core`, unit-tested for required preservation
@@ -839,9 +868,10 @@ without breaking existing extensions.
 - **Discovery:** at startup, before any agent run, scan
   `<global-dir>/tools/*/` in sorted order — seeded and user-added
   tools are discovered by exactly the same code path. Each subfolder
-  must contain `tool.json` whose `id` matches the folder name. The
-  result is a single in-memory registry snapshot for the whole
-  process lifetime — no watcher, no re-scan (PLAN §3.16).
+  must contain `tool.json` whose `id` matches the folder name. Opening
+  Settings → Tools refreshes folder discovery and missing built-ins;
+  there is no watcher. Each run builds a fresh registry from that loaded
+  snapshot (PLAN §3.16).
 - **Validation (fail soft):** parse the manifest, check required
   fields, validate `args_schema` as JSON Schema, and check the
   `executable` exists and stays inside its tool folder (no absolute
@@ -874,22 +904,23 @@ without breaking existing extensions.
   structured error to the model and the tool never runs (§3.25).
   Output is truncated head-and-tail with a `… [N lines omitted] …`
   marker (§3.25), and each call records its `tool_version` (§3.32).
-- **Future:** WASM-component tools (sandboxed, same manifest shape)
-  can replace subprocess execution later without changing the registry
-  or the model-facing interface (decision gate in Phase 0).
+- **Future (not current scope):** WASM-component tools (sandboxed, same
+  manifest shape) could replace subprocess execution later without
+  changing the registry or model-facing interface. This is separate
+  from the excluded native/WASM extension runtimes.
 
 ### 4.10 Checkpoints & undo
 
 - **Trigger:** the first mutating tool call of a turn, after approval
   and before execution. Read-only-only turns take no checkpoint.
 - **Capture:** in git workspaces, a `git diff` patch against HEAD plus
-  copies of untracked and deleted files; in non-git workspaces, a
-  pre-image copy of each file on its first `write`/`edit` (shell
-  mutations there are best-effort only — documented, not hidden).
-- **Restore:** verify the patch applies cleanly first; on conflict
-  abort and list the conflicting files. Otherwise reverse-apply and
-  copy back. Undo never rewrites the transcript — it appends an
-  "Undid turn N" note.
+  copies of untracked and deleted files; in non-git workspaces, pre-image
+  copies. Every checkpoint also stores complete pre-turn and post-turn
+  filesystem snapshots for verified restore.
+- **Restore:** compare the current workspace with the post-turn snapshot
+  first; on conflict or an incomplete/unreadable snapshot, abort and list
+  the conflicting files. Otherwise restore the pre-turn snapshot. Undo
+  never rewrites the transcript — it appends an "Undid turn N" note.
 - **Retention:** last 5 checkpoints per session, stored under
   `<global-dir>/checkpoints/<session-id>/` (outside the workspace, so
   undo never pollutes the tree), pruned as new checkpoints are taken
@@ -899,20 +930,28 @@ without breaking existing extensions.
 
 ### 5.1 Global directory
 
-Resolved with the `directories` crate (platform-appropriate):
+Resolved with the `directories` crate as
+`ProjectDirs::from("", "", "RustyHarness").data_dir()` (ADR 0013):
 
-- Windows: `%APPDATA%\RustyHarness\`
+- Windows: `%APPDATA%\RustyHarness\data\`
 - macOS: `~/Library/Application Support/RustyHarness/`
-- Linux: `~/.config/rusty-harness/`
+- Linux: `~/.local/share/RustyHarness/`
 
 ```
 <global-dir>/
-  config.toml            # providers (keys redacted), settings, workspaces
+  config.toml            # providers (keys redacted), settings, tokenizer, MCP
+  workspaces.json        # stable workspace IDs + per-workspace tool policies
+  tools-disabled.json    # global tool enable/disable state
   skills/                # global skills
   context/               # global context files
-  extensions/            # global extensions
+  extensions/            # global declarative extensions
+  extensions.json        # extension enable/disable state
+  disabled-skills.json   # skill enable/disable state
+  themes/                # default + user theme manifests
   tools/                 # all tools: seeded built-ins + user tools (§3.16)
   sessions/              # <workspace-id>/<session-id>.json
+  checkpoints/           # <session-id>/ verified checkpoints
+  logs/                  # structured application logs
 ```
 
 ### 5.2 Project directory
@@ -989,6 +1028,13 @@ preserve_files_changed = true
 preserve_decisions = true
 preserve_errors = true
 preserve_pending_tool_results = true
+```
+
+Token estimation is a general setting rather than a compaction setting:
+
+```toml
+[general]
+tokenizer = "auto"  # auto | cl100k_base | o200k_base | char
 ```
 
 ### 5.5 Tool layout & manifest
@@ -1078,7 +1124,12 @@ enabled = true
 └───────────────────────────────────────────────────────────────┘
 ```
 
-## 7. Phasing
+## 7. Phasing (implementation roadmap)
+
+The current tree is beyond the original greenfield milestones: the v1
+backend, frontend, tools, persistence, compaction, and polish work are
+present. The table remains useful as a historical roadmap; `TODO.md`
+contains the detailed checklist and remaining manual QA items.
 
 | Milestone | Contents | Exit criteria |
 |---|---|---|
@@ -1113,8 +1164,14 @@ enabled = true
   a temp workspace.
 - **Interaction tests** with a mock provider: ask_user pause/resume,
   verification gate (missing tests → follow-up; unverified badge),
-  approval expansion, steer queue vs inject, fork independence,
-  checkpoint undo + conflict refusal, diagnostics injection.
+  approval expansion and safe write/edit diff previews, steer queue vs
+  inject, fork independence, checkpoint undo + conflict refusal,
+  diagnostics injection, session search/import, and workspace policy
+  precedence.
+- **Tokenizer/checkpoint tests**: model-aware BPE selection and char
+  fallback, provider-usage statistics, archived-message export, and
+  snapshot rejection of symlinks, unreadable directories, and non-UTF-8
+  paths.
 - **Visibility/safety tests**: project-file seeding + live TODO
   strike-through, context-meter math, per-turn/session stats
   active-time accounting, capability probing (metadata + override),
@@ -1126,48 +1183,49 @@ enabled = true
 - CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`,
   frontend lint + tests + build on Windows/macOS/Linux.
 
-## 9. Open questions
+## 9. Current decisions and remaining questions
 
-1. Skill activation: `load_skill` on-demand vs. always-injected vs.
-   keyword auto-injection? (Phase 0 decision; default in §3.2.)
-2. Keyring vs. encrypted file on Windows — does the keyring crate work
-   reliably with Credential Manager here? (Phase 0 spike.)
-3. `git2` (vendored libgit2) build on this Windows host vs. shelling
-   out to `git` — which wins? (Phase 0 spike; the `git` crate hides it.)
-4. Session JSON vs. SQLite — revisit only if search/multi-GB sessions
-   are needed (Phase 5 gate).
-5. Shell approval UX: per-call modal vs. inline approve/deny in the
-   tool card? (Phase 3 decision; inline card preferred.)
-6. Should root-level conventional files (`AGENTS.md`, `MUSE.md`) be
-   auto-loaded as context in addition to `context/` folders? (Stretch;
-   Phase 4.)
-7. Compaction prompt: which preservation sections matter most in
-   practice, and should the user be able to edit the prompt template?
-   (Phase 9.5; default: fixed prompt, preservation toggles only.)
-8. Token counting: accept the `chars / 4` estimate, or add a real
-   tokenizer for the most common models? (Phase 9.5; default: estimate
-   labelled as such.)
-9. Should manual compaction ask for confirmation when there is
-   little to compact, or just run and report "nothing to compact"?
-   (Phase 9.5; default: run, report, no modal.)
-10. Tools: subprocess with stdin-JSON (recommended, §4.9) vs
-    WASM components from day one? (Phase 0 decision; default:
-    subprocess in v1, WASM as a drop-in replacement later.)
-11. Seeded built-ins: native Rust helper binaries (recommended, no
-    runtime dependency) vs. scripts in Python/Node/Bash? (Phase 0
-    decision; default: native binaries built from `builtin-tools/`.)
-12. Diagnostics auto-detection: which check commands per project
-    type, and after every mutating batch or only at turn end?
-    (Phase 8; default: after each mutating batch, turn-end summary.)
-13. Checkpoints in non-git workspaces are pre-image only, so shell
-    mutations there are best-effort — acceptable? (Phase 8; default:
-    yes, documented.)
-14. MCP: `rmcp` crate vs hand-rolled JSON-RPC, and stdio vs
-    Streamable HTTP priority? (Phase 3.6; default: rmcp if it fits,
-    both transports.)
-15. Steer injection point: between tool batches vs before the next
-    model request, and should steering cancel an in-flight batch?
-    (Phase 6; default: between batches, never mid-tool.)
-16. Secret detection false positives on legitimate test fixtures —
-    allow a per-workspace allowlist? (Phase 7; default: on, no
-    allowlist in v1, pattern list configurable.)
+The Phase 0 decision gates have been resolved and recorded in
+`docs/adr/`. The current implementation uses:
+
+1. **Shell:** Tauri 2 with a React/TypeScript frontend.
+2. **Skills:** `activation: always` is injected up front; other skills
+   are loaded on demand with the internal `load_skill` tool. Trigger
+   metadata is retained, but keyword auto-injection is not used in v1.
+3. **Secrets:** OS keyring first, with a clearly marked restricted-file
+   fallback when the keyring is unavailable.
+4. **Git:** `git2` for status, diffs, and checkpoint compatibility.
+5. **Sessions:** atomic JSON files, with search and JSON import; SQLite
+   is only a future scale option.
+6. **Approvals:** inline collapsed cards with exact arguments and safe
+   write/edit diff previews, not modals.
+7. **Compaction:** a fixed versioned prompt with preservation toggles;
+   manual compaction runs and reports "nothing to compact" when appropriate.
+8. **Token estimation:** model-aware BPE (`auto`, `cl100k_base`,
+   `o200k_base`) with a `char` fallback for context/compaction estimates;
+   provider usage is recorded for token statistics.
+9. **Tools:** native Rust built-ins and subprocess folder tools with
+   stdin-JSON; discovery is refreshed explicitly from Tools settings.
+10. **Diagnostics:** auto-detected project checks run after mutating
+    batches, with a configurable command and timeout.
+11. **Checkpoints:** verified pre/post snapshots plus legacy patch and
+    pre-image data; conflicts refuse restore.
+12. **MCP:** a hand-rolled JSON-RPC client supporting both stdio and
+    Streamable HTTP (the `rmcp` fallback decision is recorded in ADR 0009).
+13. **Steering:** injection between tool batches, never mid-tool.
+14. **Extensions:** declarative manifests only. Native and WASM
+    extension execution are outside the current scope.
+
+### Remaining questions / future work
+
+- Should root-level conventional files (`AGENTS.md`, `MUSE.md`) be
+  auto-loaded in addition to `context/` folders?
+- Should the compaction prompt template become user-editable?
+- Should secret detection gain a per-workspace allowlist for legitimate
+  test fixtures?
+- Could WASM-component *tools* be added later behind the existing
+  subprocess registry protocol? This is separate from the excluded
+  native/WASM extension runtimes.
+- Live provider and GUI QA remains a release checklist item; automated
+  tests do not replace testing against real endpoints and the desktop
+  shell.
