@@ -16,6 +16,11 @@ hand; invalid values are clamped or ignored on load, never fatal.
 > keyring is unavailable (ADR 0004). When the keyring works, keys
 > live there and the config only records that a key exists.
 
+The Settings dialog traps and restores focus, disables the background,
+and provides retryable load errors. Closing without saving restores the
+previous theme preview. Destructive provider, MCP-server, and session
+actions require confirmation; failed mutations remain visible as errors.
+
 ---
 
 ## General
@@ -35,7 +40,7 @@ hand; invalid values are clamped or ignored on load, never fatal.
 | **Output truncation cap** | 0 (default) | Byte cap for tool output before truncation with an "N lines omitted" marker. `0` uses the built-in default (32 KiB). Applies immediately to loaded tools. |
 | **Secret detection (redact)** | on | Scans tool results, structured details, tool arguments, approval payloads/diffs, and ask-user prompts for key/token patterns (including Bearer and quoted assignments) and redacts them (red border + badge). |
 | **Theme** | `default` | Theme file id from `<global-dir>/themes/` (see [Themes](#themes)). |
-| **Theme mode** | System | `System`, `Light`, or `Dark` — which palette of the selected theme to use. |
+| **Theme mode** | System | `System`, `Light`, or `Dark` — which palette of the selected theme to use. System follows OS changes; native controls use the effective palette. |
 | **Turn cap** | 25 | Maximum loop iterations (model requests) per turn before the turn stops. Minimum 1. |
 | **Verification tools** | none | Comma-separated tool names whose successful run counts as verification for the §3.19 gate. A mutating turn that never runs one shows a "Tests not confirmed" badge. Empty disables the gate. |
 
@@ -58,7 +63,7 @@ Each provider has:
 Actions: **Fetch models** populates the model picker from
 `GET /models` (capabilities are probed from the response);
 **Test connection** checks reachability; **Duplicate** copies a
-provider (without its key); **Delete** removes it.
+provider (without its key); **Delete** removes it after confirmation.
 
 ### Model capability overrides
 
@@ -66,7 +71,8 @@ Under a fetched model list, each model shows its probed
 capabilities (context window, tools, reasoning, vision) with
 badges. An override (context window, max output tokens, supports
 tools / reasoning / vision) **wins over the probed value** and is
-stored in `[model_overrides]` keyed `provider:model`. If reasoning
+stored in `[model_overrides]` keyed `provider:model`. `(probed)` / blank
+means no override; numeric overrides must be positive. If reasoning
 is unknown and unoverridden, no thinking is sent.
 
 ## Tools
@@ -113,6 +119,9 @@ shown after saving.
 | **Compaction provider / model** | none | — | Dedicated provider ID and model, used only when "use active model" is off. |
 | **Preserve in summary** | all on | — | Which sections the summarization prompt must keep: open tasks, files changed, decisions, errors, pending tool results. |
 
+Empty numeric fields do not become zero; the backend continues to clamp
+out-of-range values to the documented ranges.
+
 Context-window resolution: probed `ModelInfo.context_window` →
 the General context-size cap → conservative default 32768.
 Estimates use the provider's last `usage` when available, else
@@ -135,7 +144,8 @@ Settings → **MCP** — persisted under `[mcp.servers.*]` in
 Servers connect at **launch** and their tools appear as
 `mcp:<server>:<tool>`. A server that fails to connect is
 disabled with an error shown in the tab; the app still starts.
-Add/edit/remove requires a **restart**.
+Add/edit/remove requires a **restart**. Delete requires confirmation,
+and save/delete failures are shown without clearing the edited form.
 
 ## Extensions
 

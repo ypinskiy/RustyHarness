@@ -23,7 +23,11 @@ directory moves the whole installation.
 > process-tree, run-lifecycle, and frontend-state fixes. The latest pass
 > also adds manifest-scoped approval exemptions, structured secret
 > redaction, Windows job-object cleanup, and queued-turn lifecycle
-> hardening; live provider/GUI QA remains a manual release step.
+> hardening. The frontend remediation pass adds guarded async state,
+> confirmed stop/answer actions, accessible modal/tab behavior, responsive
+> layout, destructive-action confirmations, and lazy rendering optimizations;
+> 74 frontend tests and a production build pass. Live provider/GUI QA
+> remains a manual release step.
 > Executable native or WASM extension runtimes are not included in the
 > current scope.
 
@@ -137,7 +141,14 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   including glob pattern and canonical-match checks.
 - **Themes** — bundled `default` and `Dark Frosted Glass` themes
   (design-token JSON, light/dark); drop your own files into
-  `themes/` and switch them from Settings → General.
+  `themes/` and switch them from Settings → General. System mode follows
+  OS changes, cancelled previews restore the saved theme, and native
+  controls use the effective color scheme.
+- **Accessible, responsive UI** — focus-trapped Settings with keyboard
+  tabs and focus restoration, labelled prompts, live transcript/status
+  regions, confirmed destructive actions, and a wrapping narrow-window
+  layout. Large off-screen content is deferred and syntax highlighting is
+  lazy-loaded.
 - **Thinking, approvals, ask-user, steer** — thinking cards with
   live elapsed times, pausing questions, and a Queue/Steer composer
   toggle.

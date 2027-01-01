@@ -6,6 +6,8 @@ interface HeaderProps {
   providers: { id: string; name: string }[];
   providerId: string;
   onProviderChange: (id: string) => void;
+  modelsLoading?: boolean;
+  inert?: boolean;
   models: {
     id: string;
     context_window?: number | null;
@@ -34,6 +36,8 @@ export default function Header({
   providers,
   providerId,
   onProviderChange,
+  modelsLoading = false,
+  inert = false,
   models,
   model,
   onModelChange,
@@ -49,14 +53,14 @@ export default function Header({
 }: HeaderProps) {
   const selectedModel = models.find((entry) => entry.id === model);
   return (
-    <header className="flex items-center gap-3 border-b border-line px-4 py-2 border-line">
-      <h1 className="text-lg font-semibold">RustyHarness</h1>
+    <header inert={inert} className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+      <h1 className="whitespace-nowrap text-lg font-semibold">RustyHarness</h1>
       {providers.length === 0 ? (
-        <p role="status" className="text-sm text-muted">
+        <p role="status" className="whitespace-nowrap text-sm text-muted">
           No providers — add one in Settings.
         </p>
       ) : (
-        <label className="flex items-center gap-1 text-sm">
+        <label className="flex items-center gap-1 whitespace-nowrap text-sm">
           Provider
           <select
             aria-label="Provider"
@@ -72,10 +76,11 @@ export default function Header({
           </select>
         </label>
       )}
-      <label className="flex items-center gap-1 text-sm">
+      <label className="flex items-center gap-1 whitespace-nowrap text-sm">
         Model
         <select
           aria-label="Model"
+          disabled={modelsLoading || models.length === 0}
           value={model}
           onChange={(e) => onModelChange(e.target.value)}
           className="rounded border border-line px-1 py-1 border-line bg-surface-1"
@@ -97,7 +102,7 @@ export default function Header({
           {selectedModel.capabilities?.supports_vision === true && <span className="rounded bg-surface-2 px-1">vision</span>}
         </div>
       )}
-      <label className="flex items-center gap-1 text-sm">
+      <label className="flex items-center gap-1 whitespace-nowrap text-sm">
         Thinking
         <select
           aria-label="Thinking level"
@@ -112,7 +117,7 @@ export default function Header({
           ))}
         </select>
       </label>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         {onUndo && (
           <button
             type="button"

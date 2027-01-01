@@ -12,6 +12,7 @@ import { initialSteerState, reduceSteer, type QueuedMessage } from "../lib/steer
 interface ComposerProps {
   defaultSteerMode?: string;
   running: boolean;
+  sendDisabled?: boolean;
   onSend: (text: string, attachments: Attachment[]) => void;
   onStop: () => void;
   onEnqueue: (text: string, attachments: Attachment[]) => void;
@@ -24,12 +25,20 @@ interface ComposerProps {
 
 const STEER_KEY = "rustyharness.steer-mode";
 
+function filePickerMatch(text: string): { at: number; query: string } | null {
+  const at = text.lastIndexOf("@");
+  if (at < 0 || (at > 0 && !/\s/.test(text[at - 1]))) return null;
+  const query = text.slice(at + 1);
+  return /\s/.test(query) ? null : { at, query };
+}
+
 /** Message composer (PLAN §6, §3.22, §3.33). Enter sends,
  * Shift+Enter inserts a newline. While a run is active,
  * Queue mode shows cancellable chips; Steer mode injects. */
 export default function Composer({
   defaultSteerMode,
   running,
+  sendDisabled = false,
   onSend,
   onStop,
   onEnqueue,
@@ -54,6 +63,9 @@ export default function Composer({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [candidates, setCandidates] = useState<string[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const pickerRequestRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const steerDefaultRef = useRef(defaultSteerMode);
 
@@ -73,18 +85,44 @@ export default function Composer({
   }, [attachments, onContextChange, text]);
 
   useEffect(() => {
-    const at = text.lastIndexOf("@");
-    if (at >= 0 && !text.slice(at).includes(" ")) {
-      setPickerOpen(true);
-      void onPickFiles(text.slice(at + 1)).then(setCandidates);
-    } else {
+    const match = filePickerMatch(text);
+    const request = ++pickerRequestRef.current;
+    if (!match) {
       setPickerOpen(false);
+      setPickerLoading(false);
+      setPickerError(null);
+      setCandidates([]);
+      return;
     }
+    setPickerOpen(true);
+    setPickerLoading(true);
+    setPickerError(null);
+    setCandidates([]);
+    const timeout = window.setTimeout(() => {
+      void onPickFiles(match.query)
+        .then((files) => {
+          if (request === pickerRequestRef.current) setCandidates(files);
+        })
+        .catch((reason) => {
+          if (request === pickerRequestRef.current) setPickerError(String(reason));
+        })
+        .finally(() => {
+          if (request === pickerRequestRef.current) setPickerLoading(false);
+        });
+    }, 150);
+    return () => {
+      window.clearTimeout(timeout);
+      if (pickerRequestRef.current === request) pickerRequestRef.current += 1;
+    };
   }, [text, onPickFiles]);
 
   const submit = (): void => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (sendDisabled) {
+      setError("Select a workspace, session, provider, and model first.");
+      return;
+    }
     const budgetError = overBudget(attachments);
     if (budgetError) {
       setError(budgetError);
@@ -113,14 +151,16 @@ export default function Composer({
         setError(`${file.name}: file exceeds the 1 MB attachment limit`);
         continue;
       }
-      void file.text().then((content) => {
-        const refusal = binaryRefusal(file.name, content);
-        if (refusal) {
-          setError(refusal);
-          return;
-        }
-        setAttachments((current) => [...current, makeAttachment(file.name, content)]);
-      });
+      void file.text()
+        .then((content) => {
+          const refusal = binaryRefusal(file.name, content);
+          if (refusal) {
+            setError(refusal);
+            return;
+          }
+          setAttachments((current) => [...current, makeAttachment(file.name, content)]);
+        })
+        .catch((reason) => setError(String(reason)));
     }
   };
 
@@ -135,12 +175,12 @@ export default function Composer({
       }
       setAttachments((current) => [...current, attachment]);
       setText((current) => {
-        const at = current.lastIndexOf("@");
-        if (at < 0) {
+        const match = filePickerMatch(current);
+        if (!match) {
           const separator = current.length > 0 && !current.endsWith(" ") ? " " : "";
           return `${current}${separator}@${path} `;
         }
-        return `${current.slice(0, at)}@${path} `;
+        return `${current.slice(0, match.at)}@${path} `;
       });
       setError(null);
     } catch (error) {
@@ -150,7 +190,7 @@ export default function Composer({
 
   return (
     <form
-      className="border-t border-line px-4 py-3 border-line"
+      className="border-t border-line px-4 py-3"
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -163,16 +203,16 @@ export default function Composer({
     >
       {attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1" aria-label="Attachments">
-          {attachments.map((attachment) => (
+          {attachments.map((attachment, index) => (
             <span
-              key={attachment.name}
-              className="flex items-center gap-1 rounded bg-surface-3 px-2 py-0.5 text-xs bg-surface-3"
+              key={`${attachment.name}-${index}`}
+              className="flex items-center gap-1 rounded bg-surface-3 px-2 py-0.5 text-xs"
             >
               {attachment.name} · ~{attachment.tokenEstimate} tok
               <button
                 type="button"
                 aria-label={`Remove attachment ${attachment.name}`}
-                onClick={() => setAttachments((current) => current.filter((a) => a !== attachment))}
+                onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}
               >
                 ×
               </button>
@@ -185,7 +225,7 @@ export default function Composer({
           {steerState.queued.map((queued: QueuedMessage) => (
             <span
               key={queued.id}
-              className="flex items-center gap-1 rounded bg-warning-bg px-2 py-0.5 text-xs bg-warning-bg"
+              className="flex items-center gap-1 rounded bg-warning-bg px-2 py-0.5 text-xs"
             >
               queued: {queued.text}
               <button
@@ -203,16 +243,25 @@ export default function Composer({
           ))}
         </div>
       )}
-      {pickerOpen && candidates.length > 0 && (
-        <ul aria-label="File picker" className="mb-2 max-h-40 overflow-auto rounded border border-line">
-          {rankFiles(candidates, text.slice(text.lastIndexOf("@") + 1)).map((candidate) => (
-            <li key={candidate}>
-              <button type="button" className="block w-full px-2 py-1 text-left text-sm hover:bg-surface-2" onClick={() => void chooseFile(candidate)}>
-                {candidate}
-              </button>
-            </li>
-          ))}
-        </ul>
+      {pickerOpen && (
+        <div className="mb-2 max-h-40 overflow-auto rounded border border-line" aria-label="File picker">
+          {pickerLoading && <p role="status" className="px-2 py-1 text-xs text-muted">Loading files…</p>}
+          {pickerError && <p role="alert" className="px-2 py-1 text-xs text-danger">{pickerError}</p>}
+          {!pickerLoading && !pickerError && candidates.length === 0 && (
+            <p className="px-2 py-1 text-xs text-muted">No matching files.</p>
+          )}
+          {candidates.length > 0 && (
+            <ul>
+              {rankFiles(candidates, filePickerMatch(text)?.query ?? "").map((candidate) => (
+                <li key={candidate}>
+                  <button type="button" className="block w-full px-2 py-1 text-left text-sm hover:bg-surface-2" onClick={() => void chooseFile(candidate)}>
+                    {candidate}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       <div className="flex items-end gap-2">
         <label className="sr-only" htmlFor="composer-text">Message</label>
@@ -229,10 +278,10 @@ export default function Composer({
             }
           }}
           rows={2}
-          className="flex-1 resize-y rounded border border-line px-3 py-2 border-line bg-surface-1"
+          className="flex-1 resize-y rounded border border-line px-3 py-2 bg-surface-1"
           placeholder="Message the agent… (@ to attach a file)"
         />
-        <label className="cursor-pointer rounded border border-line px-3 py-2 text-sm border-line">
+        <label className="cursor-pointer rounded border border-line px-3 py-2 text-sm">
           Attach
           <input type="file" multiple className="sr-only" onChange={(e) => addFiles(e.target.files)} />
         </label>
@@ -269,7 +318,7 @@ export default function Composer({
             Stop
           </button>
         ) : (
-          <button type="submit" className="rounded bg-info px-4 py-2 text-sm font-semibold text-on-accent">
+          <button type="submit" disabled={sendDisabled} className="rounded bg-info px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-50">
             Send
           </button>
         )}

@@ -76,7 +76,7 @@ export default function ContextMeter({
           role="dialog"
           aria-label="Context breakdown"
           tabIndex={-1}
-          className="absolute right-0 top-full z-10 mt-1 w-56 rounded border border-line bg-white p-3 text-sm shadow-lg border-line bg-surface-1"
+          className="absolute right-0 top-full z-10 mt-1 w-56 rounded border border-line bg-surface-1 p-3 text-sm shadow-lg"
         >
           <p className="mb-2 font-semibold">Context breakdown</p>
           <ul className="space-y-1">

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { applyTheme } from "../lib/theme";
 import {
   deleteMcpServer,
@@ -69,6 +69,17 @@ interface SettingsViewProps {
   workspaceId?: string | null;
 }
 
+const TABS: [Tab, string][] = [
+  ["providers", "Providers"],
+  ["tools", "Tools"],
+  ["skills", "Skills"],
+  ["compaction", "Compaction"],
+  ["mcp", "MCP"],
+  ["extensions", "Extensions"],
+  ["diagnostics", "Diagnostics"],
+  ["general", "General"],
+];
+
 export default function SettingsView({ onClose, onSaved, workspaceId }: SettingsViewProps) {
   const [settings, setSettingsState] = useState<SettingsView | null>(null);
   const [themes, setThemes] = useState<import("../lib/api").Theme[]>([]);
@@ -76,28 +87,78 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
   const [tab, setTab] = useState<Tab>("providers");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const onCloseRef = useRef(onClose);
+  const modalVisible = settings !== null || loadError !== null;
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   useEffect(() => {
-    dialogRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+    let active = true;
+    setSettingsState(null);
+    setLoadError(null);
+    void getSettings()
+      .then((loaded) => {
+        if (active) setSettingsState(loaded);
+      })
+      .catch((reason) => {
+        if (active) setLoadError(String(reason));
+      });
+    void listThemes()
+      .then((view) => {
+        if (!active) return;
+        setThemes(view.themes);
+        setThemeWarnings(view.warnings);
+      })
+      .catch((reason) => {
+        if (active) setThemeWarnings([`Could not load themes: ${String(reason)}`]);
+      });
+    return () => {
+      active = false;
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
-    void getSettings().then(setSettingsState);
-    void listThemes().then((view) => { setThemes(view.themes); setThemeWarnings(view.warnings); });
-  }, []);
-
-  if (!settings) return <div className="p-4 text-sm">Loading settings…</div>;
+    if (!modalVisible) return;
+    const dialog = dialogRef.current;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter((element) => element.tabIndex !== -1);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      previousFocus?.focus();
+    };
+  }, [modalVisible]);
 
   const report = (message: string) => {
     setStatus(message);
@@ -108,44 +169,99 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
     setError(message);
     setStatus("");
   };
+  const refreshSettings = () => {
+    void getSettings()
+      .then(setSettingsState)
+      .catch((reason) => reportError(`Could not refresh settings: ${String(reason)}`));
+  };
+
+  if (!settings) {
+    return (
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1} className="p-4">
+        {loadError ? (
+          <>
+            <p role="alert" className="text-sm text-danger">Could not load settings: {loadError}</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)} className="rounded border border-line px-3 py-1 text-sm">
+                Retry
+              </button>
+              <button type="button" onClick={onClose} className="rounded border border-line px-3 py-1 text-sm">
+                Close
+              </button>
+            </div>
+          </>
+        ) : (
+          <p role="status" className="text-sm">Loading settings…</p>
+        )}
+      </div>
+    );
+  }
+
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const current = TABS.findIndex(([id]) => id === tab);
+    let next = current;
+    if (event.key === "ArrowRight") next = (current + 1) % TABS.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + TABS.length) % TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = TABS.length - 1;
+    else return;
+    event.preventDefault();
+    const nextTab = TABS[next][0];
+    setTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
+
+  const renderTab = (id: Tab) => {
+    switch (id) {
+      case "providers":
+        return <ProvidersTab settings={settings} refresh={refreshSettings} report={report} reportError={reportError} />;
+      case "tools":
+        return <ToolsTab workspaceId={workspaceId} />;
+      case "skills":
+        return <SkillsTab workspaceId={workspaceId} />;
+      case "compaction":
+        return <CompactionTab settings={settings} refresh={refreshSettings} report={report} reportError={reportError} />;
+      case "mcp":
+        return <McpTab report={report} reportError={reportError} />;
+      case "extensions":
+        return <ExtensionsTab />;
+      case "diagnostics":
+        return <DiagnosticsTab settings={settings} refresh={refreshSettings} report={report} reportError={reportError} />;
+      case "general":
+        return <GeneralTab settings={settings} themes={themes} themeWarnings={themeWarnings} refresh={refreshSettings} report={report} reportError={reportError} />;
+    }
+  };
 
   return (
     <div
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label="Settings"
+      aria-labelledby="settings-title"
       tabIndex={-1}
-      className="p-4"
+      className="min-h-0 flex-1 overflow-auto p-4"
     >
       <div className="mb-3 flex items-center">
-        <h1 className="text-lg font-semibold">Settings</h1>
+        <h1 id="settings-title" className="text-lg font-semibold">Settings</h1>
         <button
           type="button"
           onClick={onClose}
-          className="ml-auto rounded border border-line px-2 py-1 text-sm border-line"
+          className="ml-auto rounded border border-line px-2 py-1 text-sm"
         >
           Close
         </button>
       </div>
-      <div className="mb-4 flex gap-1" role="tablist" aria-label="Settings sections">
-        {(
-          [
-            ["providers", "Providers"],
-            ["tools", "Tools"],
-            ["skills", "Skills"],
-            ["compaction", "Compaction"],
-            ["mcp", "MCP"],
-            ["extensions", "Extensions"],
-            ["diagnostics", "Diagnostics"],
-            ["general", "General"],
-          ] as [Tab, string][]
-        ).map(([id, label]) => (
+      <div className="mb-4 flex flex-wrap gap-1" role="tablist" aria-label="Settings sections" onKeyDown={onTabKeyDown}>
+        {TABS.map(([id, label]) => (
           <button
             key={id}
+            ref={(element) => { tabRefs.current[id] = element; }}
+            id={`settings-tab-${id}`}
             type="button"
             role="tab"
             aria-selected={tab === id}
+            aria-controls={`settings-panel-${id}`}
+            tabIndex={tab === id ? 0 : -1}
             onClick={() => setTab(id)}
             className={`rounded px-3 py-1 text-sm ${
               tab === id ? "bg-accent text-on-accent" : "border border-line"
@@ -155,32 +271,20 @@ export default function SettingsView({ onClose, onSaved, workspaceId }: Settings
           </button>
         ))}
       </div>
-      {status && (
-        <p role="status" className="mb-3 text-sm text-success">
-          {status}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="mb-3 text-sm text-danger">
-          {error}
-        </p>
-      )}
-      {tab === "providers" && (
-        <ProvidersTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
-      )}
-      {tab === "tools" && <ToolsTab workspaceId={workspaceId} />}
-      {tab === "skills" && <SkillsTab workspaceId={workspaceId} />}
-      {tab === "compaction" && (
-        <CompactionTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
-      )}
-      {tab === "mcp" && <McpTab />}
-      {tab === "extensions" && <ExtensionsTab />}
-      {tab === "diagnostics" && (
-        <DiagnosticsTab settings={settings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
-      )}
-      {tab === "general" && (
-        <GeneralTab settings={settings} themes={themes} themeWarnings={themeWarnings} refresh={() => void getSettings().then(setSettingsState)} report={report} reportError={reportError} />
-      )}
+      {status && <p role="status" className="mb-3 text-sm text-success">{status}</p>}
+      {error && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
+      {TABS.map(([id]) => (
+        <div
+          key={id}
+          id={`settings-panel-${id}`}
+          role="tabpanel"
+          aria-labelledby={`settings-tab-${id}`}
+          tabIndex={0}
+          hidden={tab !== id}
+        >
+          {tab === id ? renderTab(id) : null}
+        </div>
+      ))}
     </div>
   );
 }
@@ -249,8 +353,12 @@ function ProvidersTab({
   };
 
   const doTest = async () => {
-    const result = await testConnection(form, apiKey.trim() || undefined);
-    setTestResult(result.ok ? result.detail : `Connection failed: ${result.detail}`);
+    try {
+      const result = await testConnection(form, apiKey.trim() || undefined);
+      setTestResult(result.ok ? result.detail : `Connection failed: ${result.detail}`);
+    } catch (err) {
+      setTestResult(`Connection failed: ${String(err)}`);
+    }
   };
 
   const doSave = async () => {
@@ -308,15 +416,24 @@ function ProvidersTab({
               </button>
               <button
                 type="button"
-                onClick={() => void duplicateProvider(provider.id).then(() => { refresh(); report("Provider duplicated"); })}
-                className="rounded border px-2 py-0.5 text-xs border-line"
+                onClick={() => {
+                  void duplicateProvider(provider.id)
+                    .then(() => { refresh(); report("Provider duplicated"); })
+                    .catch((err) => reportError(`Duplicating provider failed: ${String(err)}`));
+                }}
+                className="rounded border px-2 py-0.5 text-xs"
               >
                 Duplicate
               </button>
               <button
                 type="button"
-                onClick={() => void deleteProvider(provider.id).then(() => { refresh(); report("Provider deleted"); })}
-                className="rounded border px-2 py-0.5 text-xs border-line"
+                onClick={() => {
+                  if (!window.confirm(`Delete provider “${provider.name}”? This cannot be undone.`)) return;
+                  void deleteProvider(provider.id)
+                    .then(() => { refresh(); report("Provider deleted"); })
+                    .catch((err) => reportError(`Deleting provider failed: ${String(err)}`));
+                }}
+                className="rounded border px-2 py-0.5 text-xs text-danger"
               >
                 Delete
               </button>
@@ -448,7 +565,9 @@ function ModelOverrides({
       {label}:
       <select
         aria-label={`${modelId} ${field} override`}
-        value={overrides[modelId]?.[field] === undefined ? "" : overrides[modelId]?.[field] ? "yes" : "no"}
+        value={overrides[modelId]?.[field] === null || overrides[modelId]?.[field] === undefined
+          ? ""
+          : overrides[modelId]?.[field] ? "yes" : "no"}
         onChange={(e) =>
           setOverrides({
             ...overrides,
@@ -468,6 +587,7 @@ function ModelOverrides({
       {label}:
       <input
         type="number"
+        min={1}
         aria-label={`${modelId} ${field} override`}
         value={overrides[modelId]?.[field] ?? ""}
         onChange={(e) =>
@@ -508,6 +628,10 @@ function ModelOverrides({
                 const current = overrides[model.id] ?? {};
                 const contextWindow = current.context_window;
                 const maxOutput = current.max_output_tokens;
+                if ((contextWindow != null && contextWindow < 1) || (maxOutput != null && maxOutput < 1)) {
+                  reportError("Capability overrides must be positive numbers or blank.");
+                  return;
+                }
                 void saveModelOverride(`${form.id}:${model.id}`, {
                   context_window:
                     contextWindow !== undefined && contextWindow !== null && contextWindow !== model.context_window
@@ -538,12 +662,32 @@ function ModelOverrides({
 function ToolsTab({ workspaceId }: { workspaceId?: string | null }) {
   const [tools, setTools] = useState<ToolView[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
-  const reload = () =>
-    void listTools(workspaceId).then((view) => {
-      setTools(view.tools);
-      setErrors(view.errors);
-    });
-  useEffect(reload, [workspaceId]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const requestRef = useRef(0);
+  const reload = useCallback(() => {
+    const request = ++requestRef.current;
+    setLoading(true);
+    setError(null);
+    void listTools(workspaceId)
+      .then((view) => {
+        if (request !== requestRef.current) return;
+        setTools(view.tools);
+        setErrors(view.errors);
+      })
+      .catch((reason) => {
+        if (request === requestRef.current) setError(String(reason));
+      })
+      .finally(() => {
+        if (request === requestRef.current) setLoading(false);
+      });
+  }, [workspaceId]);
+  useEffect(() => {
+    reload();
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [reload]);
   const updatePolicy = (
     tool: ToolView,
     field: "enabled" | "auto_approve",
@@ -552,33 +696,43 @@ function ToolsTab({ workspaceId }: { workspaceId?: string | null }) {
     if (!workspaceId) return;
     const enabled = field === "enabled" ? value : tool.workspace_enabled ?? null;
     const autoApprove = field === "auto_approve" ? value : tool.workspace_auto_approve ?? null;
-    void setWorkspaceToolPolicy(workspaceId, tool.name, enabled, autoApprove).then(reload);
+    void setWorkspaceToolPolicy(workspaceId, tool.name, enabled, autoApprove)
+      .then(reload)
+      .catch((reason) => setError(`Could not update ${tool.name}: ${String(reason)}`));
   };
   return (
     <div>
-      <p role="alert" className="mb-3 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
+      <p className="mb-3 rounded border border-warning bg-warning-bg px-3 py-2 text-sm">
         Adding, editing, or removing tool folders requires a restart. Enable/disable takes effect immediately.
       </p>
-      <button type="button" onClick={() => void openToolsFolder()} className="mb-3 rounded border px-3 py-1 text-sm border-line">
+      <button type="button" onClick={() => void openToolsFolder().catch((reason) => setError(String(reason)))} className="mb-3 rounded border px-3 py-1 text-sm">
         Open tools folder
       </button>
-      {errors.map((error) => (
-        <p key={error} role="alert" className="mb-2 text-sm text-danger">{error}</p>
+      {loading && <p role="status" className="text-sm text-muted">Loading tools…</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-danger">{error}</p>}
+      {errors.map((item) => (
+        <p key={item} role="alert" className="mb-2 text-sm text-danger">{item}</p>
       ))}
-      <ul>
+      {!loading && tools.length === 0 && !error && <p className="text-sm text-muted">No tools found.</p>}
+      <ul className="virtualized-list">
         {tools.map((tool) => (
-          <li key={tool.name} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
+          <li key={tool.name} className="mb-2 flex flex-wrap items-center gap-2 rounded border border-line px-3 py-2">
             <div>
               <span className="font-semibold">{tool.name}</span>{" "}
               <span className="text-xs text-muted">v{tool.version}</span>
-              {tool.builtin && <span className="ml-2 rounded bg-info-bg px-1 text-xs bg-info-bg">builtin</span>}
+              {tool.builtin && <span className="ml-2 rounded bg-info-bg px-1 text-xs">builtin</span>}
               <div className="text-xs text-muted">{tool.description}</div>
             </div>
             <label className="ml-auto flex items-center gap-1 text-sm">
               <input
                 type="checkbox"
                 checked={tool.enabled}
-                onChange={(e) => void setToolEnabled(tool.name, e.target.checked).then(() => setTools(tools.map((t) => (t.name === tool.name ? { ...t, enabled: e.target.checked } : t))))}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  void setToolEnabled(tool.name, enabled)
+                    .then(() => setTools((current) => current.map((item) => item.name === tool.name ? { ...item, enabled } : item)))
+                    .catch((reason) => setError(`Could not update ${tool.name}: ${String(reason)}`));
+                }}
               />
               Enabled
             </label>
@@ -587,9 +741,9 @@ function ToolsTab({ workspaceId }: { workspaceId?: string | null }) {
               <select
                 aria-label={`${tool.name} workspace enabled`}
                 disabled={!workspaceId}
-                value={tool.workspace_enabled === null || tool.workspace_enabled === undefined ? "inherit" : String(tool.workspace_enabled)}
+                value={tool.workspace_enabled == null ? "inherit" : String(tool.workspace_enabled)}
                 onChange={(e) => updatePolicy(tool, "enabled", e.target.value === "inherit" ? null : e.target.value === "true")}
-                className="rounded border px-1 py-0.5 border-line bg-surface-1"
+                className="rounded border px-1 py-0.5 bg-surface-1"
               >
                 <option value="inherit">Inherit</option>
                 <option value="true">Enabled</option>
@@ -601,9 +755,9 @@ function ToolsTab({ workspaceId }: { workspaceId?: string | null }) {
               <select
                 aria-label={`${tool.name} workspace approval`}
                 disabled={!workspaceId}
-                value={tool.workspace_auto_approve === null || tool.workspace_auto_approve === undefined ? "inherit" : String(tool.workspace_auto_approve)}
+                value={tool.workspace_auto_approve == null ? "inherit" : String(tool.workspace_auto_approve)}
                 onChange={(e) => updatePolicy(tool, "auto_approve", e.target.value === "inherit" ? null : e.target.value === "true")}
-                className="rounded border px-1 py-0.5 border-line bg-surface-1"
+                className="rounded border px-1 py-0.5 bg-surface-1"
               >
                 <option value="inherit">Inherit</option>
                 <option value="true">Auto-approve</option>
@@ -613,8 +767,8 @@ function ToolsTab({ workspaceId }: { workspaceId?: string | null }) {
             {tool.missing && (
               <button
                 type="button"
-                onClick={() => void restoreBuiltinTool(tool.name).then(reload)}
-                className="rounded border px-2 py-0.5 text-xs border-line"
+                onClick={() => void restoreBuiltinTool(tool.name).then(reload).catch((reason) => setError(String(reason)))}
+                className="rounded border px-2 py-0.5 text-xs"
               >
                 Restore built-in
               </button>
@@ -640,6 +794,14 @@ function CompactionTab({
   const [form, setForm] = useState<CompactionSettings>(settings.compaction);
   useEffect(() => setForm(settings.compaction), [settings]);
   const save = async () => {
+    if (
+      !Number.isFinite(form.trigger_percent) ||
+      !Number.isFinite(form.keep_last_turns) ||
+      !Number.isFinite(form.max_summary_tokens)
+    ) {
+      reportError("Compaction values must be valid numbers.");
+      return;
+    }
     try {
       const effective = await setCompaction(form);
       setForm(effective);
@@ -656,8 +818,13 @@ function CompactionTab({
         type="number"
         min={min}
         max={max}
+        required
         value={String(form[key])}
-        onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
+        onChange={(e) => {
+          if (e.target.value === "") return;
+          const value = Number(e.target.value);
+          if (Number.isFinite(value)) setForm({ ...form, [key]: value });
+        }}
         className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1"
       />
     </label>
@@ -700,8 +867,11 @@ function CompactionTab({
   );
 }
 
-function McpTab() {
+function McpTab({ report, reportError }: { report: (message: string) => void; reportError: (message: string) => void }) {
   const [servers, setServers] = useState<McpServerView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestRef = useRef(0);
   const [id, setId] = useState("");
   const [transport, setTransport] = useState<"stdio" | "http">("stdio");
   const [command, setCommand] = useState("");
@@ -712,28 +882,67 @@ function McpTab() {
   const [editing, setEditing] = useState(false);
   const [enabled, setEnabled] = useState(true);
 
-  const reload = () => void listMcpServers().then(setServers);
-  useEffect(reload, []);
+  const reload = useCallback(() => {
+    const request = ++requestRef.current;
+    setLoading(true);
+    setLoadError(null);
+    void listMcpServers()
+      .then((loaded) => {
+        if (request === requestRef.current) setServers(loaded);
+      })
+      .catch((reason) => {
+        if (request === requestRef.current) setLoadError(String(reason));
+      })
+      .finally(() => {
+        if (request === requestRef.current) setLoading(false);
+      });
+  }, []);
+  useEffect(() => {
+    reload();
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [reload]);
 
   const save = async () => {
-    await saveMcpServer(id, {
-      transport,
-      command: transport === "stdio" ? command || null : null,
-      args: transport === "stdio" ? args.split(/\s+/).filter(Boolean) : [],
-      env: transport === "stdio" ? parseKeyValues(envText) : {},
-      url: transport === "http" ? url || null : null,
-      headers: transport === "http" ? parseKeyValues(headersText) : {},
-      enabled,
-    });
-    setId("");
-    setCommand("");
-    setArgs("");
-    setUrl("");
-    setEnvText("");
-    setHeadersText("");
-    setEditing(false);
-    setEnabled(true);
-    reload();
+    if (!id.trim() || (transport === "stdio" && !command.trim()) || (transport === "http" && !url.trim())) {
+      reportError("Enter a server ID and the required command or URL.");
+      return;
+    }
+    try {
+      await saveMcpServer(id.trim(), {
+        transport,
+        command: transport === "stdio" ? command.trim() : null,
+        args: transport === "stdio" ? args.split(/\s+/).filter(Boolean) : [],
+        env: transport === "stdio" ? parseKeyValues(envText) : {},
+        url: transport === "http" ? url.trim() : null,
+        headers: transport === "http" ? parseKeyValues(headersText) : {},
+        enabled,
+      });
+      setId("");
+      setCommand("");
+      setArgs("");
+      setUrl("");
+      setEnvText("");
+      setHeadersText("");
+      setEditing(false);
+      setEnabled(true);
+      reload();
+      report("MCP server saved");
+    } catch (err) {
+      reportError(`Saving MCP server failed: ${String(err)}`);
+    }
+  };
+
+  const remove = async (server: McpServerView) => {
+    if (!window.confirm(`Delete MCP server “${server.id}”? This cannot be undone.`)) return;
+    try {
+      await deleteMcpServer(server.id);
+      reload();
+      report("MCP server deleted");
+    } catch (err) {
+      reportError(`Deleting MCP server failed: ${String(err)}`);
+    }
   };
 
   const startEdit = (server: McpServerView) => {
@@ -753,7 +962,10 @@ function McpTab() {
       <p role="alert" className="mb-3 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
         MCP servers connect at launch — add, edit, or remove servers, then restart the app.
       </p>
-      <ul>
+      {loading && <p role="status" className="text-sm text-muted">Loading MCP servers…</p>}
+      {loadError && <p role="alert" className="mb-2 text-sm text-danger">{loadError}</p>}
+      {!loading && !loadError && servers.length === 0 && <p className="text-sm text-muted">No MCP servers configured.</p>}
+      <ul className="virtualized-list">
         {servers.map((server) => (
           <li key={server.id} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
             <div>
@@ -770,14 +982,16 @@ function McpTab() {
                 <input
                   type="checkbox"
                   checked={server.config.enabled}
-                  onChange={(e) => void setMcpEnabled(server.id, e.target.checked).then(reload)}
+                  onChange={(e) => void setMcpEnabled(server.id, e.target.checked)
+                    .then(reload)
+                    .catch((err) => reportError(`Could not update MCP server: ${String(err)}`))}
                 />
                 Enabled
               </label>
               <button type="button" onClick={() => startEdit(server)} className="rounded border px-2 py-0.5 text-xs border-line">
                 Edit
               </button>
-              <button type="button" onClick={() => void deleteMcpServer(server.id).then(reload)} className="rounded border px-2 py-0.5 text-xs border-line">
+              <button type="button" onClick={() => void remove(server)} className="rounded border px-2 py-0.5 text-xs text-danger">
                 Delete
               </button>
             </div>
@@ -826,7 +1040,7 @@ function McpTab() {
             {editing ? "Save server" : "Add server"}
           </button>
           {editing && (
-            <button type="button" onClick={() => { setEditing(false); setId(""); setEnabled(true); }} className="rounded border px-3 py-1 text-sm border-line">
+            <button type="button" onClick={() => { setEditing(false); setId(""); setCommand(""); setArgs(""); setUrl(""); setEnvText(""); setHeadersText(""); setEnabled(true); }} className="rounded border px-3 py-1 text-sm">
               Cancel
             </button>
           )}
@@ -838,14 +1052,38 @@ function McpTab() {
 
 function ExtensionsTab() {
   const [view, setView] = useState<{ extensions: import("../lib/api").ExtensionView[]; warnings: string[] }>({ extensions: [], warnings: [] });
-  const reload = () => void listExtensions().then(setView);
-  useEffect(reload, []);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const requestRef = useRef(0);
+  const reload = useCallback(() => {
+    const request = ++requestRef.current;
+    setLoading(true);
+    setError(null);
+    void listExtensions()
+      .then((loaded) => {
+        if (request === requestRef.current) setView(loaded);
+      })
+      .catch((reason) => {
+        if (request === requestRef.current) setError(String(reason));
+      })
+      .finally(() => {
+        if (request === requestRef.current) setLoading(false);
+      });
+  }, []);
+  useEffect(() => {
+    reload();
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [reload]);
   return (
     <div>
       <p className="mb-3 text-sm text-muted">
         Global, declarative only — extensions contribute skills, context files, and tool definitions.
         They never execute code. Enable/disable applies to new turns immediately.
       </p>
+      {loading && <p role="status" className="text-sm text-muted">Loading extensions…</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-danger">{error}</p>}
       {view.warnings.map((warning) => (
         <p key={warning} role="alert" className="mb-2 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
           {warning}
@@ -865,7 +1103,9 @@ function ExtensionsTab() {
                 <input
                   type="checkbox"
                   checked={extension.enabled}
-                  onChange={(e) => void setExtensionEnabled(extension.id, e.target.checked).then(reload)}
+                  onChange={(e) => void setExtensionEnabled(extension.id, e.target.checked)
+                    .then(reload)
+                    .catch((reason) => setError(`Could not update extension: ${String(reason)}`))}
                 />
                 Enabled
               </label>
@@ -884,25 +1124,48 @@ function ExtensionsTab() {
 
 function SkillsTab({ workspaceId }: { workspaceId?: string | null }) {
   const [skills, setSkills] = useState<import("../lib/api").SkillView[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!workspaceId) return;
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const requestRef = useRef(0);
+  const reload = useCallback(() => {
+    const request = ++requestRef.current;
+    setSkills([]);
+    setError(null);
+    if (!workspaceId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     void listSkills(workspaceId)
-      .then(setSkills)
-      .catch((err) => setError(String(err)));
+      .then((loaded) => {
+        if (request === requestRef.current) setSkills(loaded);
+      })
+      .catch((reason) => {
+        if (request === requestRef.current) setError(String(reason));
+      })
+      .finally(() => {
+        if (request === requestRef.current) setLoading(false);
+      });
   }, [workspaceId]);
+  useEffect(() => {
+    reload();
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [reload]);
   if (!workspaceId) return <p className="text-sm text-muted">Select a workspace to see its skills.</p>;
-  if (error) return <p role="alert" className="text-sm text-danger">{error}</p>;
   return (
     <div>
       <p className="mb-3 text-sm text-muted">
         Skills merge from global, project, and extension folders (project wins).
         Disabling takes effect on the next turn.
       </p>
-      {skills.length === 0 && <p className="text-sm text-muted">No skills found.</p>}
-      <ul>
+      {loading && <p role="status" className="text-sm text-muted">Loading skills…</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-danger">{error}</p>}
+      {!loading && !error && skills.length === 0 && <p className="text-sm text-muted">No skills found.</p>}
+      <ul className="virtualized-list">
         {skills.map((skill) => (
-          <li key={skill.name} className="mb-2 flex items-center gap-2 rounded border border-line px-3 py-2 border-line">
+          <li key={skill.name} className="mb-2 flex flex-wrap items-center gap-2 rounded border border-line px-3 py-2">
             <div>
               <span className="font-semibold">{skill.name}</span>{" "}
               <span className="text-xs text-muted">{skill.activation} · {skill.source || "disabled"}</span>
@@ -912,7 +1175,12 @@ function SkillsTab({ workspaceId }: { workspaceId?: string | null }) {
               <input
                 type="checkbox"
                 checked={skill.enabled}
-                onChange={(e) => void setSkillEnabled(skill.name, e.target.checked).then(() => setSkills(skills.map((s) => (s.name === skill.name ? { ...s, enabled: e.target.checked } : s))))}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  void setSkillEnabled(skill.name, enabled)
+                    .then(() => setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, enabled } : item)))
+                    .catch((reason) => setError(`Could not update skill: ${String(reason)}`));
+                }}
               />
               Enabled
             </label>
@@ -936,6 +1204,19 @@ function DiagnosticsTab({
 }) {
   const [form, setForm] = useState<DiagnosticsSettings>(settings.diagnostics);
   useEffect(() => setForm(settings.diagnostics), [settings]);
+  const save = async () => {
+    if (!Number.isFinite(form.timeout_seconds) || form.timeout_seconds < 1) {
+      reportError("Diagnostics timeout must be at least 1 second.");
+      return;
+    }
+    try {
+      await setDiagnostics(form);
+      refresh();
+      report("Diagnostics settings saved");
+    } catch (err) {
+      reportError(`Saving diagnostics settings failed: ${String(err)}`);
+    }
+  };
   return (
     <div className="space-y-3">
       <label className="flex items-center gap-2 text-sm">
@@ -946,7 +1227,11 @@ function DiagnosticsTab({
         <input value={form.command ?? ""} onChange={(e) => setForm({ ...form, command: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
       </label>
       <label className="block text-sm">Timeout (seconds)
-        <input type="number" min={1} value={form.timeout_seconds} onChange={(e) => setForm({ ...form, timeout_seconds: Number(e.target.value) })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
+        <input type="number" min={1} required value={form.timeout_seconds} onChange={(e) => {
+          if (e.target.value === "") return;
+          const value = Number(e.target.value);
+          if (Number.isFinite(value)) setForm({ ...form, timeout_seconds: value });
+        }} className="mt-1 block w-full rounded border px-2 py-1 bg-surface-1" />
       </label>
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={form.include_warnings} onChange={(e) => setForm({ ...form, include_warnings: e.target.checked })} />
@@ -954,11 +1239,7 @@ function DiagnosticsTab({
       </label>
       <button
         type="button"
-        onClick={() =>
-          void setDiagnostics(form)
-            .then(() => { refresh(); report("Diagnostics settings saved"); })
-            .catch((err) => reportError(`Saving diagnostics settings failed: ${String(err)}`))
-        }
+        onClick={() => void save()}
         className="rounded bg-accent px-3 py-1 text-sm text-on-accent"
       >
         Save diagnostics settings
@@ -984,6 +1265,24 @@ function GeneralTab({
 }) {
   const [form, setForm] = useState<GeneralSettings>(settings.general);
   useEffect(() => setForm(settings.general), [settings]);
+  const save = async () => {
+    if (
+      !Number.isFinite(form.turn_cap) || form.turn_cap < 1 ||
+      !Number.isFinite(form.context_size_cap) || form.context_size_cap < 0 ||
+      !Number.isFinite(form.checkpoint_retention) || form.checkpoint_retention < 0 ||
+      !Number.isFinite(form.output_truncation_cap) || form.output_truncation_cap < 0
+    ) {
+      reportError("General numeric settings are outside their allowed ranges.");
+      return;
+    }
+    try {
+      await setSettings(form);
+      refresh();
+      report("General settings saved");
+    } catch (err) {
+      reportError(`Saving general settings failed: ${String(err)}`);
+    }
+  };
   const toggle = (label: string, key: "auto_approve_tools" | "secret_detection") => (
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" checked={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.checked })} />
@@ -1003,7 +1302,11 @@ function GeneralTab({
   const numberField = (label: string, key: "context_size_cap" | "checkpoint_retention" | "output_truncation_cap" | "turn_cap") => (
     <label className="block text-sm">
       {label}
-      <input type="number" min={0} value={form[key]} onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
+      <input type="number" min={key === "turn_cap" ? 1 : 0} required value={form[key]} onChange={(e) => {
+        if (e.target.value === "") return;
+        const value = Number(e.target.value);
+        if (Number.isFinite(value)) setForm({ ...form, [key]: value });
+      }} className="mt-1 block w-full rounded border px-2 py-1 bg-surface-1" />
     </label>
   );
   return (
@@ -1017,14 +1320,14 @@ function GeneralTab({
         </select>
       </label>
       <label className="block text-sm">Default model (id)
-        <input value={form.default_model ?? ""} onChange={(e) => setForm({ ...form, default_model: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+        <input value={form.default_model ?? ""} onChange={(e) => setForm({ ...form, default_model: e.target.value || null })} className="mt-1 block w-full rounded border px-2 py-1 bg-surface-1" />
       </label>
       {select("Default thinking", "default_thinking", [["", "(none)"], ["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["max", "Max"]])}
       {toggle("Auto-approve tools", "auto_approve_tools")}
       {select("Tokenizer", "tokenizer", [["auto", "Auto (model-aware BPE)"], ["cl100k_base", "cl100k_base"], ["o200k_base", "o200k_base"], ["char", "Characters / 4 (fallback)"]])}
       {numberField("Turn cap (loop iterations)", "turn_cap")}
       <label className="block text-sm">Verification tools (comma-separated)
-        <input value={form.verification_tools.join(", ")} onChange={(e) => setForm({ ...form, verification_tools: e.target.value.split(",").map((entry) => entry.trim()).filter(Boolean) })} className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900" />
+        <input value={form.verification_tools.join(", ")} onChange={(e) => setForm({ ...form, verification_tools: e.target.value.split(",").map((entry) => entry.trim()).filter(Boolean) })} className="mt-1 block w-full rounded border px-2 py-1 bg-surface-1" />
       </label>
       <label className="block text-sm">Theme
         <select
@@ -1036,7 +1339,7 @@ function GeneralTab({
             const theme = themes.find((entry) => entry.id === next.theme);
             if (theme) applyTheme(theme, next.theme_mode);
           }}
-          className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+          className="mt-1 block w-full rounded border px-2 py-1 bg-surface-1"
         >
           {themes.map((theme) => (
             <option key={theme.id} value={theme.id}>{theme.name} (v{theme.version})</option>
@@ -1055,7 +1358,7 @@ function GeneralTab({
             const theme = themes.find((entry) => entry.id === next.theme);
             if (theme) applyTheme(theme, next.theme_mode);
           }}
-          className="mt-1 block w-full rounded border px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900"
+          className="mt-1 block w-full rounded border px-2 py-1 bg-surface-1"
         >
           <option value="system">System</option>
           <option value="light">Light</option>
@@ -1070,11 +1373,7 @@ function GeneralTab({
       {toggle("Secret detection (redact)", "secret_detection")}
       <button
         type="button"
-        onClick={() =>
-          void setSettings(form)
-            .then(() => { refresh(); report("General settings saved"); })
-            .catch((err) => reportError(`Saving general settings failed: ${String(err)}`))
-        }
+        onClick={() => void save()}
         className="rounded bg-accent px-3 py-1 text-sm text-on-accent"
       >
         Save general settings

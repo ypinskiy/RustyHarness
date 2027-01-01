@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+
 /** Unified diff viewer (PLAN §3.7/Phase 8): +/-/context
  * highlighting and a staged/unstaged toggle. */
 export default function DiffView({
@@ -5,12 +7,15 @@ export default function DiffView({
   diff,
   staged,
   onToggleStaged,
+  onClose,
 }: {
   path: string;
   diff: string;
   staged: boolean;
   onToggleStaged: (staged: boolean) => void;
+  onClose?: () => void;
 }) {
+  const lines = useMemo(() => diff.split("\n"), [diff]);
   return (
     <section aria-label={`Diff for ${path}`} className="border-t border-line px-4 py-3 border-line">
       <div className="mb-2 flex items-center gap-2">
@@ -33,9 +38,19 @@ export default function DiffView({
             Staged
           </button>
         </div>
+        {onClose && (
+          <button
+            type="button"
+            aria-label="Close diff"
+            onClick={onClose}
+            className="rounded border border-line px-2 py-0.5 text-xs"
+          >
+            Close
+          </button>
+        )}
       </div>
-      <pre className="max-h-96 overflow-auto rounded bg-surface-2 p-3 font-mono text-xs bg-surface-1">
-        {diff.split("\n").map((line, index) => (
+      <pre className="virtualized-diff max-h-96 overflow-auto rounded bg-surface-2 p-3 font-mono text-xs">
+        {lines.map((line, index) => (
           <span
             key={index}
             className={

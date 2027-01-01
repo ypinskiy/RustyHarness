@@ -1,9 +1,29 @@
 import { useEffect, useState } from "react";
 import { formatElapsed } from "../lib/time";
 
-/** Elapsed time under an action (PLAN §3.15). Ticks every
- * ~200 ms from `startedAt` while `durationMs` is absent;
- * freezes at the persisted duration once finished. */
+const listeners = new Set<() => void>();
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeToClock(listener: () => void): () => void {
+  listeners.add(listener);
+  listener();
+  if (clockTimer === null) {
+    clockTimer = setInterval(() => {
+      listeners.forEach((entry) => entry());
+    }, 200);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && clockTimer !== null) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  };
+}
+
+/** Elapsed time under an action (PLAN §3.15). All live labels share one
+ * ~200 ms clock; finished labels use the persisted duration and do not
+ * subscribe to the clock. */
 export default function Elapsed({
   startedAt,
   durationMs,
@@ -16,9 +36,7 @@ export default function Elapsed({
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (durationMs != null || !startedAt) return;
-    setNow(Date.now());
-    const interval = setInterval(() => setNow(Date.now()), 200);
-    return () => clearInterval(interval);
+    return subscribeToClock(() => setNow(Date.now()));
   }, [durationMs, startedAt]);
 
   if (durationMs != null) {

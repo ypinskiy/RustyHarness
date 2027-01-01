@@ -1,6 +1,6 @@
 # RustyHarness — Plan
 
-> Status: **v1 implemented; latest security and lifecycle hardening pass complete.**
+> Status: **v1 implemented; latest security, lifecycle, and frontend UI remediation passes complete.**
 > The repository now contains the Tauri/Rust backend and React frontend
 > described below. This document records both the design and the current
 > behavior; `TODO.md` tracks implementation and manual QA. Future work and
@@ -1426,6 +1426,25 @@ lifecycle, and UI findings:
   apply, stale panels clear, internal verification messages do not count
   as turns, disabled verification gates hide the badge, Undo is disabled
   during runs, and MCP edits preserve the enabled flag.
+- The Settings dialog now traps and restores focus, inertly disables the
+  background, supports retryable load failures and keyboard tabs, and
+  restores the saved theme when a preview is cancelled. System theme mode
+  follows OS color-scheme changes and native controls use the effective
+  palette. Null capability overrides remain “probed”; numeric and MCP
+  mutations validate input and surface failures.
+- Frontend requests use generation guards and debounced search/file
+  pickers. Stop and approval/question answers wait for IPC confirmation,
+  session lists refresh after creation/forking, and invalid actions are
+  disabled. Transcript/status live regions, labelled question inputs,
+  destructive confirmations, Git loading/error states, diff dismissal,
+  and narrow-window wrapping are covered by regression tests.
+- File-tree expansion is persisted per workspace with accessible status
+  text. Live elapsed labels share one clock, syntax highlighting is
+  lazy-loaded, large off-screen list/diff items use content visibility
+  with intrinsic sizing, and clipboard failures no longer report success.
 
 Automated Rust and frontend checks, including a real Windows job-object
-integration test, pass. Live provider/GUI QA remains a manual release step.
+integration test, pass. The frontend suite now has 74 passing tests and a
+successful production build; the rendered browser fallback also passed
+the Live Lighthouse accessibility audit (100). Live provider/GUI QA
+remains a manual release step.

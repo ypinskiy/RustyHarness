@@ -16,9 +16,11 @@ export interface ApprovalPrompt {
 export default function ApprovalCard({
   prompt,
   onAnswer,
+  pending = false,
 }: {
   prompt: ApprovalPrompt;
   onAnswer: (id: string, decision: "once" | "session" | "deny") => void;
+  pending?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [requestedAt, setRequestedAt] = useState(() => new Date().toISOString());
@@ -30,7 +32,8 @@ export default function ApprovalCard({
   return (
     <section
       aria-label="Approval needed"
-      className="border-t border-warning bg-warning-bg px-4 py-3 bg-warning-bg"
+      aria-busy={pending}
+      className="border-t border-warning bg-warning-bg px-4 py-3"
     >
       <details open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
         <summary aria-label="Toggle approval details" className="cursor-pointer">
@@ -48,22 +51,25 @@ export default function ApprovalCard({
       <div className="mt-2 flex gap-2">
         <button
           type="button"
+          disabled={pending}
           onClick={() => onAnswer(prompt.id, "once")}
-          className="rounded bg-info px-3 py-1 text-sm font-semibold text-on-accent"
+          className="rounded bg-info px-3 py-1 text-sm font-semibold text-on-accent disabled:opacity-50"
         >
           Allow once
         </button>
         <button
           type="button"
+          disabled={pending}
           onClick={() => onAnswer(prompt.id, "session")}
-          className="rounded border border-line px-3 py-1 text-sm"
+          className="rounded border border-line px-3 py-1 text-sm disabled:opacity-50"
         >
           Allow for session
         </button>
         <button
           type="button"
+          disabled={pending}
           onClick={() => onAnswer(prompt.id, "deny")}
-          className="rounded border border-line px-3 py-1 text-sm"
+          className="rounded border border-line px-3 py-1 text-sm disabled:opacity-50"
         >
           Deny
         </button>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Block, Message, TurnRecord } from "../lib/api";
 import { formatElapsed } from "../lib/time";
 import Elapsed from "./Elapsed";
@@ -43,7 +43,7 @@ function ThinkingCard({ block, defaultExpanded }: { block: Extract<Block, { type
         setUserChoice((e.target as HTMLDetailsElement).open);
         setOpen((e.target as HTMLDetailsElement).open);
       }}
-      className="rounded border border-dashed border-line bg-surface-2 px-3 py-1 bg-surface-1"
+      className="rounded border border-dashed border-line bg-surface-1 px-3 py-1"
     >
       <summary aria-label="Toggle thinking section" className="cursor-pointer text-sm italic text-muted">
         {streaming ? "Thinking…" : "Thinking"}
@@ -88,10 +88,10 @@ function ToolCard({
         {summary ? ` ${summary}` : ""}
         {block.tool_version ? ` · v${block.tool_version}` : ""}
         {builtin === true && (
-          <span className="ml-2 rounded bg-surface-3 px-1 text-xs bg-surface-3">built-in</span>
+          <span className="ml-2 rounded bg-surface-3 px-1 text-xs">built-in</span>
         )}
         {builtin === false && (
-          <span className="ml-2 rounded bg-surface-3 px-1 text-xs bg-surface-3">custom</span>
+          <span className="ml-2 rounded bg-surface-3 px-1 text-xs">custom</span>
         )}
         {block.redacted && (
           <span className="ml-2 rounded bg-danger px-1 text-xs text-on-accent">
@@ -143,7 +143,7 @@ function renderBlock(
       );
     case "compaction":
       return (
-        <details className="rounded border border-line px-3 py-1 border-line">
+        <details className="rounded border border-line px-3 py-1">
           <summary aria-label="Toggle compaction summary" className="cursor-pointer text-sm">
             Compaction — {block.compacted_turn_count} turns archived, {block.kept_turn_count} kept
             {block.duration_ms != null && ` · ${formatElapsed(block.duration_ms)}`}
@@ -166,9 +166,9 @@ function TurnFooter({ turn }: { turn: TurnRecord }) {
       {formatElapsed(turn.active_ms)}
       {turn.mutations > 0 && turn.verification_enabled !== false &&
         (turn.verified ? (
-          <span className="ml-2 rounded bg-success-bg px-1 text-success bg-success-bg">verified</span>
+          <span className="ml-2 rounded bg-success-bg px-1 text-success">verified</span>
         ) : (
-          <span className="ml-2 rounded bg-warning-bg px-1 text-warning bg-warning-bg">
+          <span className="ml-2 rounded bg-warning-bg px-1 text-warning">
             Tests not confirmed
           </span>
         ))}
@@ -191,10 +191,10 @@ export default function ChatPane({
   onFork?: (messageId: string) => void;
   thinkingCardDefault?: string;
 }) {
-  const visibleMessages = messages.filter((message) => !message.internal);
+  const visibleMessages = useMemo(() => messages.filter((message) => !message.internal), [messages]);
   if (visibleMessages.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-muted">
+      <div role="status" className="flex h-full items-center justify-center text-muted">
         <p>Send a message to start a session.</p>
       </div>
     );
@@ -207,7 +207,13 @@ export default function ChatPane({
     return count;
   };
   return (
-    <div className="space-y-4 overflow-auto px-4 py-4" aria-label="Transcript">
+    <div
+      className="space-y-4 overflow-auto px-4 py-4"
+      aria-label="Transcript"
+      role="log"
+      aria-live="polite"
+      aria-relevant="additions text"
+    >
       {visibleMessages.map((message, index) => {
         const isLastOfTurn =
           index === visibleMessages.length - 1 || visibleMessages[index + 1].role === "user";
@@ -218,11 +224,11 @@ export default function ChatPane({
               data-role={message.role}
               {...(message.role === "system" && {
                 "aria-label": "Diagnostics",
-                className: "rounded border border-danger bg-danger-bg px-3 py-2 bg-danger-bg",
+                className: "rounded border border-danger bg-danger-bg px-3 py-2",
               })}
               className={
                 message.role === "user"
-                  ? "ml-auto max-w-[80%] rounded-lg bg-surface-3 px-3 py-2 bg-surface-3"
+                  ? "ml-auto max-w-[80%] rounded-lg bg-surface-3 px-3 py-2"
                   : ""
               }
             >
@@ -234,7 +240,7 @@ export default function ChatPane({
                     type="button"
                     aria-label={`Fork session at this message`}
                     onClick={() => onFork(message.id)}
-                    className="ml-auto rounded border border-line px-1 py-0.5 text-[10px] normal-case border-line"
+                    className="ml-auto rounded border border-line px-1 py-0.5 text-[10px] normal-case"
                   >
                     Fork
                   </button>

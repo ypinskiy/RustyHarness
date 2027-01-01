@@ -39,7 +39,7 @@ export default function Sidebar({
   searchQuery,
 }: SidebarProps) {
   return (
-    <nav aria-label="Workspaces and sessions" className="flex w-64 shrink-0 flex-col border-r border-line">
+    <nav aria-label="Workspaces and sessions" className="flex min-h-0 w-48 shrink-0 flex-col border-r border-line sm:w-56 md:w-64">
       <div className="flex items-center justify-between border-b border-line px-3 py-2 border-line">
         <h2 className="text-sm font-semibold">Workspaces</h2>
         <button
@@ -62,7 +62,7 @@ export default function Sidebar({
               aria-current={selectedWorkspaceId === workspace.id ? "true" : undefined}
               onClick={() => onSelectWorkspace(workspace.id)}
               className={`min-w-0 flex-1 truncate px-3 py-1.5 text-left text-sm hover:bg-surface-2 ${
-                selectedWorkspaceId === workspace.id ? "bg-surface-3 font-semibold bg-surface-3" : ""
+                selectedWorkspaceId === workspace.id ? "bg-surface-3 font-semibold" : ""
               }`}
             >
               {workspace.name}
@@ -89,7 +89,7 @@ export default function Sidebar({
           value={searchQuery}
           onChange={(event) => onSearchSessions(event.target.value)}
           placeholder="Search…"
-          className="mx-2 min-w-0 flex-1 rounded border border-line bg-surface-1 px-2 py-1 text-xs border-line"
+          className="mx-2 min-w-0 flex-1 rounded border border-line bg-surface-1 px-2 py-1 text-xs"
         />
         <label className="mr-2 cursor-pointer text-xs text-muted" title="Import a JSON session export">
           Import
@@ -125,7 +125,7 @@ export default function Sidebar({
               aria-current={selectedSessionId === session.id ? "true" : undefined}
               onClick={() => onSelectSession(session.id)}
               className={`min-w-0 flex-1 truncate px-3 py-1.5 text-left text-sm hover:bg-surface-2 ${
-                selectedSessionId === session.id ? "bg-surface-3 font-semibold bg-surface-3" : ""
+                selectedSessionId === session.id ? "bg-surface-3 font-semibold" : ""
               }`}
             >
               {session.title}
@@ -144,7 +144,11 @@ export default function Sidebar({
             <button
               type="button"
               aria-label={`Delete session ${session.title}`}
-              onClick={() => onDeleteSession(session.id)}
+              onClick={() => {
+                if (window.confirm(`Delete session “${session.title}”? This cannot be undone.`)) {
+                  onDeleteSession(session.id);
+                }
+              }}
               className="px-2 text-muted hover:text-danger"
             >
               ×
@@ -154,7 +158,7 @@ export default function Sidebar({
       </ul>
       {children}
       {stats && (
-        <p className="border-t border-line px-3 py-2 text-xs text-muted border-line">
+        <p className="border-t border-line px-3 py-2 text-xs text-muted">
           {stats}
         </p>
       )}

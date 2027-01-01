@@ -1,11 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AskUserPanel, { type AskUserPrompt } from "./components/AskUserPanel";
 import ApprovalCard from "./components/ApprovalCard";
 import ChatPane from "./components/ChatPane";
 import DiffView from "./components/DiffView";
-import FileTree from "./components/FileTree";
+import FileTree, { type TreeEntry } from "./components/FileTree";
 import GitSection from "./components/GitSection";
 import { ProjectSummary, TodoPanel } from "./components/ProjectPanels";
 import { compactNow, forkSession, getSettings, listThemes, resumeWarnings, type ResumeWarning, type SettingsView as AppSettings, type Theme } from "./lib/api";
@@ -87,10 +87,15 @@ export default function App(): React.JSX.Element {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [themeCatalog, setThemeCatalog] = useState<Theme[]>([]);
   const [gitState, setGitState] = useState<RepoStatus | null>(null);
+  const [gitLoading, setGitLoading] = useState(true);
+  const [gitError, setGitError] = useState<string | null>(null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [diffText, setDiffText] = useState("");
   const [diffStaged, setDiffStaged] = useState(false);
   const [contextWindow, setContextWindow] = useState<number | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [approvalPending, setApprovalPending] = useState(false);
+  const [askUserPending, setAskUserPending] = useState(false);
   const [usedTokens, setUsedTokens] = useState(0);
   const [composerText, setComposerText] = useState("");
   const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([]);
@@ -114,15 +119,55 @@ export default function App(): React.JSX.Element {
     selectionRef.current = { workspaceId, sessionId };
   }, [sessionId, workspaceId]);
   const sessionsRequestRef = useRef(0);
+  const providerModelsRequestRef = useRef(0);
+  const contextWindowRequestRef = useRef(0);
+  const contextUsageRequestRef = useRef(0);
+  const sessionSearchRequestRef = useRef(0);
+  const sessionSearchTimerRef = useRef<number | undefined>(undefined);
+  const gitRequestRef = useRef(0);
+  const diffRequestRef = useRef(0);
   const activeRunRef = useRef(0);
   const streamRevisionRef = useRef(0);
+  const settingsTriggerRef = useRef<HTMLElement | null>(null);
+
+  const resetSessionSearch = useCallback(() => {
+    sessionSearchRequestRef.current += 1;
+    if (sessionSearchTimerRef.current !== undefined) {
+      window.clearTimeout(sessionSearchTimerRef.current);
+      sessionSearchTimerRef.current = undefined;
+    }
+    setSessionQuery("");
+    setSearchResults(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (sessionSearchTimerRef.current !== undefined) {
+      window.clearTimeout(sessionSearchTimerRef.current);
+    }
+    sessionSearchRequestRef.current += 1;
+  }, []);
 
   const refreshGitStatus = useCallback(async (wsId: string) => {
+    const request = ++gitRequestRef.current;
+    if (selectionRef.current.workspaceId === wsId) {
+      setGitLoading(true);
+      setGitError(null);
+    }
     try {
       const status = await gitStatus(wsId);
-      if (selectionRef.current.workspaceId === wsId) setGitState(status);
-    } catch {
-      if (selectionRef.current.workspaceId === wsId) setGitState(null);
+      if (request === gitRequestRef.current && selectionRef.current.workspaceId === wsId) {
+        setGitState(status);
+        setGitError(null);
+      }
+    } catch (error) {
+      if (request === gitRequestRef.current && selectionRef.current.workspaceId === wsId) {
+        setGitState(null);
+        setGitError(String(error));
+      }
+    } finally {
+      if (request === gitRequestRef.current && selectionRef.current.workspaceId === wsId) {
+        setGitLoading(false);
+      }
     }
   }, []);
 
@@ -179,6 +224,8 @@ export default function App(): React.JSX.Element {
     providersList: ProviderView[],
     preferredModel?: string | null,
   ) => {
+    const request = ++providerModelsRequestRef.current;
+    setModelsLoading(true);
     const provider = providersList.find((entry) => entry.id === providerId);
     let fetched: ModelInfo[] = [];
     try {
@@ -188,6 +235,7 @@ export default function App(): React.JSX.Element {
       // abort startup; fall back to its configured default.
       fetched = [];
     }
+    if (request !== providerModelsRequestRef.current) return fetched;
     if (fetched.length === 0 && provider?.default_model) {
       fetched = [{
         id: provider.default_model,
@@ -208,6 +256,7 @@ export default function App(): React.JSX.Element {
       ?? fetched[0]?.id
       ?? "";
     setModel(choice);
+    setModelsLoading(false);
     return fetched;
   }, []);
 
@@ -219,6 +268,9 @@ export default function App(): React.JSX.Element {
     setDiffText("");
     setLastSent(null);
     setLastAttachments([]);
+    setResumeAlerts([]);
+    setProjectContent(null);
+    setTodoContent(null);
     const run = activeRunRef.current;
     selectionRef.current = { workspaceId: wsId, sessionId: sessId };
     const loaded = await loadSession(wsId, sessId);
@@ -246,63 +298,121 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) {
+      setGitLoading(false);
       setStatus("Running in a browser — the Rust backend is only reachable inside the Tauri app.");
       return;
     }
+    let cancelled = false;
     void (async () => {
-      const [loadedWorkspaces, loadedProviders, loadedSettings, loadedThemes] = await Promise.all([
-        refreshWorkspaces(),
-        listProviders(),
-        getSettings().catch(() => null),
-        listThemes().then((view) => view.themes).catch(() => []),
-      ]);
-      setThemeCatalog(loadedThemes);
-      if (loadedSettings) {
-        setSettings(loadedSettings);
-        if (loadedSettings.general.default_thinking) {
-          setThinking(loadedSettings.general.default_thinking);
+      try {
+        const [loadedWorkspaces, loadedProviders, loadedSettings, loadedThemes] = await Promise.all([
+          refreshWorkspaces(),
+          listProviders(),
+          getSettings().catch(() => null),
+          listThemes().then((view) => view.themes).catch(() => []),
+        ]);
+        if (cancelled) return;
+        setThemeCatalog(loadedThemes);
+        if (loadedSettings) {
+          setSettings(loadedSettings);
+          if (loadedSettings.general.default_thinking) {
+            setThinking(loadedSettings.general.default_thinking);
+          }
+          const selected = loadedThemes.find((theme) => theme.id === loadedSettings.general.theme) ?? loadedThemes[0];
+          if (selected) applyTheme(selected, loadedSettings.general.theme_mode);
         }
-        const selected = loadedThemes.find((theme) => theme.id === loadedSettings.general.theme) ?? loadedThemes[0];
-        if (selected) applyTheme(selected, loadedSettings.general.theme_mode);
-      }
-      setProviders(loadedProviders);
-      const initialProvider =
-        loadedProviders.find((entry) => entry.id === loadedSettings?.general.default_provider)
-        ?? loadedProviders[0];
-      if (initialProvider) {
-        setProviderId(initialProvider.id);
-        await loadProviderModels(initialProvider.id, loadedProviders, loadedSettings?.general.default_model);
-      }
-      if (loadedWorkspaces[0]) {
-        setWorkspaceId(loadedWorkspaces[0].id);
-        await selectWorkspace(loadedWorkspaces[0].id);
-        const loadedSessions = await refreshSessions(loadedWorkspaces[0].id);
-        if (loadedSessions[0]) {
-          await openSession(loadedWorkspaces[0].id, loadedSessions[0].id);
+        setProviders(loadedProviders);
+        const initialProvider =
+          loadedProviders.find((entry) => entry.id === loadedSettings?.general.default_provider)
+          ?? loadedProviders[0];
+        if (initialProvider) {
+          setProviderId(initialProvider.id);
+          await loadProviderModels(initialProvider.id, loadedProviders, loadedSettings?.general.default_model);
+          if (cancelled) return;
         }
+        if (loadedWorkspaces[0] && !cancelled) {
+          const initialWorkspace = loadedWorkspaces[0];
+          selectionRef.current = { workspaceId: initialWorkspace.id, sessionId: null };
+          setWorkspaceId(initialWorkspace.id);
+          setGitLoading(true);
+          await selectWorkspace(initialWorkspace.id);
+          if (cancelled || selectionRef.current.workspaceId !== initialWorkspace.id) return;
+          void refreshGitStatus(initialWorkspace.id);
+          let loadedSessions = await refreshSessions(initialWorkspace.id);
+          if (cancelled || selectionRef.current.workspaceId !== initialWorkspace.id) return;
+          if (!loadedSessions[0]) {
+            const created = await createSession(initialWorkspace.id);
+            if (cancelled || selectionRef.current.workspaceId !== initialWorkspace.id) return;
+            loadedSessions = await refreshSessions(initialWorkspace.id);
+            if (cancelled || selectionRef.current.workspaceId !== initialWorkspace.id) return;
+            if (!loadedSessions.some((entry) => entry.id === created.id)) {
+              loadedSessions = [created, ...loadedSessions];
+              setSessions(loadedSessions);
+            }
+          }
+          if (loadedSessions[0] && !cancelled && selectionRef.current.workspaceId === initialWorkspace.id) {
+            await openSession(initialWorkspace.id, loadedSessions[0].id);
+          }
+        }
+      } catch (error) {
+        if (!cancelled) setStatus(`Could not initialize the app: ${String(error)}`);
       }
     })();
-  }, [loadProviderModels, openSession, refreshSessions, refreshWorkspaces]);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadProviderModels, openSession, refreshGitStatus, refreshSessions, refreshWorkspaces]);
 
   useEffect(() => {
-    if (providerId && model) {
-      void invoke<number | null>("context_window", { providerId, model }).then(setContextWindow);
+    const request = ++contextWindowRequestRef.current;
+    let active = true;
+    if (!providerId || !model) {
+      setContextWindow(null);
+      return () => {
+        active = false;
+      };
     }
+    setContextWindow(null);
+    void invoke<number | null>("context_window", { providerId, model })
+      .then((value) => {
+        if (active && request === contextWindowRequestRef.current) setContextWindow(value);
+      })
+      .catch(() => {
+        if (active && request === contextWindowRequestRef.current) setContextWindow(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [providerId, model]);
 
   const handleStop = useCallback(async () => {
     if (!workspaceId || !sessionId) return;
-    activeRunRef.current += 1;
     const run = activeRunRef.current;
-    setApproval(null);
-    setAskUser(null);
-    setStream((current) => ({ ...current, running: false, lastError: null }));
     setStatus("Stopping…");
     try {
       await invoke("cancel_run");
+    } catch (error) {
+      if (activeRunRef.current === run && selectionRef.current.sessionId === sessionId) {
+        setStatus(`Could not stop run: ${String(error)}`);
+      }
+      return;
+    }
+    if (
+      activeRunRef.current !== run ||
+      selectionRef.current.workspaceId !== workspaceId ||
+      selectionRef.current.sessionId !== sessionId
+    ) {
+      return;
+    }
+    activeRunRef.current += 1;
+    const stoppedRun = activeRunRef.current;
+    setApproval(null);
+    setAskUser(null);
+    setStream((current) => ({ ...current, running: false, lastError: null }));
+    try {
       const loaded = await loadSession(workspaceId, sessionId);
       if (
-        activeRunRef.current !== run ||
+        activeRunRef.current !== stoppedRun ||
         selectionRef.current.workspaceId !== workspaceId ||
         selectionRef.current.sessionId !== sessionId
       ) {
@@ -312,8 +422,8 @@ export default function App(): React.JSX.Element {
       setStream(initialStreamState(loaded.messages));
       setStatus("Stopped");
     } catch (error) {
-      if (activeRunRef.current === run && selectionRef.current.sessionId === sessionId) {
-        setStatus(`Could not stop run: ${String(error)}`);
+      if (activeRunRef.current === stoppedRun && selectionRef.current.sessionId === sessionId) {
+        setStatus(`Stopped; could not refresh session: ${String(error)}`);
       }
     }
   }, [sessionId, workspaceId]);
@@ -322,6 +432,10 @@ export default function App(): React.JSX.Element {
     async (text: string, attachments: Attachment[]) => {
       if (!workspaceId || !sessionId) {
         setStatus("Select a workspace and session first.");
+        return;
+      }
+      if (!providerId || !model) {
+        setStatus("Select a provider and model first.");
         return;
       }
       setApproval(null);
@@ -418,29 +532,38 @@ export default function App(): React.JSX.Element {
   const handleSelectWorkspace = useCallback(
     async (id: string) => {
       activeRunRef.current += 1;
+      resetSessionSearch();
       setApproval(null);
       setAskUser(null);
       setDiffPath(null);
       setDiffText("");
+      setGitState(null);
+      setGitError(null);
+      setGitLoading(true);
       selectionRef.current = { workspaceId: id, sessionId: null };
       setSession(null);
       setSessionId(null);
       setStream(initialStreamState());
-      await invoke("cancel_run");
-      setSessionQuery("");
-      setSearchResults(null);
-      setWorkspaceId(id);
-      await selectWorkspace(id);
-      void refreshGitStatus(id);
-      const loaded = await refreshSessions(id);
-      if (loaded[0]) {
-        await openSession(id, loaded[0].id);
-      } else {
-        const created = await createSession(id);
-        await openSession(id, created.id);
+      try {
+        await invoke("cancel_run");
+        setWorkspaceId(id);
+        await selectWorkspace(id);
+        void refreshGitStatus(id);
+        let loaded = await refreshSessions(id);
+        if (!loaded[0]) {
+          const created = await createSession(id);
+          loaded = await refreshSessions(id);
+          if (!loaded.some((entry) => entry.id === created.id)) {
+            loaded = [created, ...loaded];
+            if (selectionRef.current.workspaceId === id) setSessions(loaded);
+          }
+        }
+        if (loaded[0]) await openSession(id, loaded[0].id);
+      } catch (error) {
+        setStatus(`Could not select workspace: ${String(error)}`);
       }
     },
-    [openSession, refreshSessions],
+    [openSession, refreshGitStatus, refreshSessions, resetSessionSearch],
   );
 
   const handleRenameWorkspace = useCallback(
@@ -474,18 +597,34 @@ export default function App(): React.JSX.Element {
   );
 
   const handleSearchSessions = useCallback(
-    async (query: string) => {
+    (query: string) => {
       setSessionQuery(query);
-      if (!workspaceId) return;
-      if (!query.trim()) {
+      const request = ++sessionSearchRequestRef.current;
+      if (sessionSearchTimerRef.current !== undefined) {
+        window.clearTimeout(sessionSearchTimerRef.current);
+        sessionSearchTimerRef.current = undefined;
+      }
+      if (!workspaceId || !query.trim()) {
         setSearchResults(null);
         return;
       }
-      try {
-        setSearchResults(await searchSessions(workspaceId, query));
-      } catch (error) {
-        setStatus(`Session search failed: ${String(error)}`);
-      }
+      sessionSearchTimerRef.current = window.setTimeout(() => {
+        sessionSearchTimerRef.current = undefined;
+        void searchSessions(workspaceId, query)
+          .then((results) => {
+            if (
+              request === sessionSearchRequestRef.current &&
+              selectionRef.current.workspaceId === workspaceId
+            ) {
+              setSearchResults(results);
+            }
+          })
+          .catch((error) => {
+            if (request === sessionSearchRequestRef.current) {
+              setStatus(`Session search failed: ${String(error)}`);
+            }
+          });
+      }, 200);
     },
     [workspaceId],
   );
@@ -498,54 +637,72 @@ export default function App(): React.JSX.Element {
         await invoke("cancel_run");
         const imported = await importSession(workspaceId, json);
         await refreshSessions(workspaceId);
-        setSessionQuery("");
-        setSearchResults(null);
+        resetSessionSearch();
         await openSession(workspaceId, imported.id);
         setStatus(`Imported session ${imported.title}`);
       } catch (error) {
         setStatus(`Could not import session: ${String(error)}`);
       }
     },
-    [openSession, refreshSessions, workspaceId],
+    [openSession, refreshSessions, resetSessionSearch, workspaceId],
   );
 
   const handleNewSession = useCallback(async () => {
     if (!workspaceId) return;
     activeRunRef.current += 1;
-    await invoke("cancel_run");
-    const created = await createSession(workspaceId);
-    await refreshSessions(workspaceId);
-    await openSession(workspaceId, created.id);
-  }, [openSession, refreshSessions, workspaceId]);
+    try {
+      await invoke("cancel_run");
+      resetSessionSearch();
+      const created = await createSession(workspaceId);
+      const refreshed = await refreshSessions(workspaceId);
+      if (!refreshed.some((entry) => entry.id === created.id) && selectionRef.current.workspaceId === workspaceId) {
+        setSessions([created, ...refreshed]);
+      }
+      await openSession(workspaceId, created.id);
+    } catch (error) {
+      setStatus(`Could not create session: ${String(error)}`);
+    }
+  }, [openSession, refreshSessions, resetSessionSearch, workspaceId]);
 
   const handleUndo = useCallback(async () => {
     if (!workspaceId || !sessionId) return;
     activeRunRef.current += 1;
-    const report = await undoLastTurn(workspaceId, sessionId);
-    if (report.conflicts.length > 0) {
-      setStatus(`Undo refused: conflicts in ${report.conflicts.join(", ")}`);
-    } else {
-      setStatus(`Undid last turn (${report.restored.length} file(s) restored)`);
-      await openSession(workspaceId, sessionId);
+    try {
+      const report = await undoLastTurn(workspaceId, sessionId);
+      if (report.conflicts.length > 0) {
+        setStatus(`Undo refused: conflicts in ${report.conflicts.join(", ")}`);
+      } else {
+        setStatus(`Undid last turn (${report.restored.length} file(s) restored)`);
+        await openSession(workspaceId, sessionId);
+      }
+      void refreshGitStatus(workspaceId);
+    } catch (error) {
+      setStatus(`Could not undo last turn: ${String(error)}`);
     }
-    void refreshGitStatus(workspaceId);
   }, [openSession, refreshGitStatus, sessionId, workspaceId]);
 
   const handleSelectDiffFile = useCallback(
     async (path: string, staged: boolean) => {
       if (!workspaceId) return;
+      const request = ++diffRequestRef.current;
       setDiffPath(path);
       setDiffStaged(staged);
+      setDiffText("Loading diff…");
       try {
-        setDiffText(await gitDiff(workspaceId, path, staged));
-      } catch {
-        setDiffText("(no diff)");
+        const diff = await gitDiff(workspaceId, path, staged);
+        if (request === diffRequestRef.current && selectionRef.current.workspaceId === workspaceId) {
+          setDiffText(diff);
+        }
+      } catch (error) {
+        if (request === diffRequestRef.current && selectionRef.current.workspaceId === workspaceId) {
+          setDiffText(`Could not load diff: ${String(error)}`);
+        }
       }
     },
     [workspaceId],
   );
 
-  const editedPaths = new Set(
+  const editedPaths = useMemo(() => new Set(
     stream.messages.flatMap((message) =>
       message.blocks.flatMap((block) =>
         block.type === "tool_call" &&
@@ -556,10 +713,10 @@ export default function App(): React.JSX.Element {
           : [],
       ),
     ),
-  );
-  const modifiedPaths = new Set(
+  ), [stream.messages]);
+  const modifiedPaths = useMemo(() => new Set(
     (gitState?.staged ?? []).concat(gitState?.unstaged ?? [], gitState?.untracked ?? []).map((entry) => entry.path),
-  );
+  ), [gitState]);
 
   const handleFork = useCallback(
     async (messageId: string) => {
@@ -568,13 +725,17 @@ export default function App(): React.JSX.Element {
       try {
         await invoke("cancel_run");
         const forked = await forkSession(workspaceId, sessionId, messageId);
+        const refreshed = await refreshSessions(workspaceId);
+        if (!refreshed.some((entry) => entry.id === forked.id) && selectionRef.current.workspaceId === workspaceId) {
+          setSessions([forked, ...refreshed]);
+        }
         setStatus(`Forked session ${forked.id.slice(0, 8)}…`);
         await openSession(workspaceId, forked.id);
       } catch (err) {
         setStatus(`Fork failed: ${String(err)}`);
       }
     },
-    [openSession, sessionId, workspaceId],
+    [openSession, refreshSessions, sessionId, workspaceId],
   );
 
   const handleCompact = useCallback(async () => {
@@ -591,12 +752,12 @@ export default function App(): React.JSX.Element {
     }
   }, [openSession, sessionId, workspaceId]);
 
-  const lastCompactionBlock = [...stream.messages]
+  const lastCompactionBlock = useMemo(() => [...stream.messages]
     .reverse()
     .flatMap((message) => message.blocks)
-    .find((block) => block.type === "compaction");
+    .find((block) => block.type === "compaction"), [stream.messages]);
 
-  const estimatedUsedTokens = stream.messages.reduce(
+  const estimatedUsedTokens = useMemo(() => stream.messages.reduce(
     (sum, message) =>
       sum +
       message.blocks.reduce((inner, block) => {
@@ -610,17 +771,23 @@ export default function App(): React.JSX.Element {
         return inner;
       }, 0),
     0,
-  );
+  ), [stream.messages]);
 
-  const estimatedAttachmentTokens = composerAttachments.reduce(
-    (sum, attachment) => sum + estimateTokens(attachment.content),
-    0,
+  const estimatedAttachmentTokens = useMemo(
+    () => composerAttachments.reduce((sum, attachment) => sum + estimateTokens(attachment.content), 0),
+    [composerAttachments],
   );
-  const estimatedTotal =
-    estimatedUsedTokens + estimateTokens(composerText) + estimatedAttachmentTokens;
+  const estimatedTotal = useMemo(
+    () => estimatedUsedTokens + estimateTokens(composerText) + estimatedAttachmentTokens,
+    [estimatedAttachmentTokens, estimatedUsedTokens, composerText],
+  );
 
   useEffect(() => {
+    const request = ++contextUsageRequestRef.current;
+    let active = true;
+    const isCurrent = () => active && request === contextUsageRequestRef.current;
     const fallback = () => {
+      if (!isCurrent()) return;
       setUsedTokens(estimatedTotal);
       setContextBreakdown({
         system: null,
@@ -631,7 +798,9 @@ export default function App(): React.JSX.Element {
     };
     if (!model || !workspaceId || !("__TAURI_INTERNALS__" in window)) {
       fallback();
-      return;
+      return () => {
+        active = false;
+      };
     }
     const timeout = window.setTimeout(() => {
       void invoke<ContextUsage>("context_usage", {
@@ -642,6 +811,7 @@ export default function App(): React.JSX.Element {
         attachments: composerAttachments,
       })
         .then((usage) => {
+          if (!isCurrent()) return;
           setUsedTokens(usage.total);
           setContextBreakdown({
             system: usage.system,
@@ -652,7 +822,10 @@ export default function App(): React.JSX.Element {
         })
         .catch(fallback);
     }, 100);
-    return () => window.clearTimeout(timeout);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
   }, [
     composerAttachments,
     composerText,
@@ -664,23 +837,146 @@ export default function App(): React.JSX.Element {
     workspaceId,
   ]);
 
+  const openSettings = useCallback(() => {
+    settingsTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setShowSettings(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setShowSettings(false);
+    window.setTimeout(() => settingsTriggerRef.current?.focus(), 0);
+    if (settings) {
+      const selected = themeCatalog.find((theme) => theme.id === settings.general.theme) ?? themeCatalog[0];
+      if (selected) applyTheme(selected, settings.general.theme_mode);
+    }
+  }, [settings, themeCatalog]);
+
+  const handleProviderChange = useCallback((id: string) => {
+    setProviderId(id);
+    setModel("");
+    setModels([]);
+    setContextWindow(null);
+    void loadProviderModels(id, providers);
+  }, [loadProviderModels, providers]);
+
+  const handleSelectSession = useCallback(async (id: string) => {
+    if (!workspaceId) return;
+    activeRunRef.current += 1;
+    resetSessionSearch();
+    setApproval(null);
+    setAskUser(null);
+    try {
+      await invoke("cancel_run");
+      await openSession(workspaceId, id);
+    } catch (error) {
+      setStatus(`Could not select session: ${String(error)}`);
+    }
+  }, [openSession, resetSessionSearch, workspaceId]);
+
+  const handlePickFiles = useCallback(async (query: string) => (
+    workspaceId ? listFiles(workspaceId, query) : []
+  ), [workspaceId]);
+
+  const handleAttachFile = useCallback(async (path: string) => {
+    if (!workspaceId) throw new Error("Select a workspace first");
+    const content = await invoke<string>("read_attachment", { workspaceId, path });
+    return makeAttachment(path, content);
+  }, [workspaceId]);
+
+  const handleLoadTree = useCallback(async (path: string) => {
+    if (!workspaceId) throw new Error("Select a workspace first");
+    return invoke<TreeEntry[]>("list_tree", { workspaceId, path });
+  }, [workspaceId]);
+
+  const handleEnqueue = useCallback((text: string, attachments: Attachment[]) => {
+    void invoke("enqueue_message", { text, attachments }).catch((error) => {
+      setStatus(`Could not queue message: ${String(error)}`);
+    });
+  }, []);
+
+  const handleSteer = useCallback((text: string, attachments: Attachment[]) => {
+    void invoke("steer_message", { text, attachments }).catch((error) => {
+      setStatus(`Could not steer message: ${String(error)}`);
+    });
+  }, []);
+
+  const handleDequeue = useCallback((index: number) => {
+    void invoke("dequeue_message", { index }).catch((error) => {
+      setStatus(`Could not cancel queued message: ${String(error)}`);
+    });
+  }, []);
+
+  const closeDiff = useCallback(() => {
+    diffRequestRef.current += 1;
+    setDiffPath(null);
+    setDiffText("");
+  }, []);
+
+  const answerApproval = useCallback(async (id: string, decision: "once" | "session" | "deny") => {
+    setApprovalPending(true);
+    try {
+      await invoke("answer_approval", { id, decision });
+      setApproval((current) => current?.id === id ? null : current);
+    } catch (error) {
+      setStatus(`Could not answer approval: ${String(error)}`);
+    } finally {
+      setApprovalPending(false);
+    }
+  }, []);
+
+  const answerAskUser = useCallback(async (id: string, answer: string | null) => {
+    setAskUserPending(true);
+    try {
+      await invoke("answer_ask_user", { id, answer });
+      setAskUser((current) => current?.id === id ? null : current);
+    } catch (error) {
+      setStatus(`Could not answer question: ${String(error)}`);
+    } finally {
+      setAskUserPending(false);
+    }
+  }, []);
+
+  const handleSettingsSaved = useCallback(() => {
+    void (async () => {
+      try {
+        const [loadedProviders, loaded, themeView] = await Promise.all([
+          listProviders(),
+          getSettings(),
+          listThemes().catch(() => null),
+        ]);
+        setProviders(loadedProviders);
+        if (themeView) setThemeCatalog(themeView.themes);
+        setSettings(loaded);
+        const catalog = themeView?.themes ?? themeCatalog;
+        const selected = catalog.find((theme) => theme.id === loaded.general.theme) ?? catalog[0];
+        if (selected) applyTheme(selected, loaded.general.theme_mode);
+        const target = loaded.general.default_provider ?? providerId;
+        if (target) {
+          setProviderId(target);
+          void loadProviderModels(target, loadedProviders, loaded.general.default_model);
+        }
+      } catch (error) {
+        setStatus(`Could not refresh settings: ${String(error)}`);
+      }
+    })();
+  }, [loadProviderModels, providerId, themeCatalog]);
+
   return (
-    <div className="flex h-screen flex-col">
+    <div className="flex h-dvh min-h-0 flex-col">
       <Header
         providers={providers}
         providerId={providerId}
-        onProviderChange={(id) => {
-          setProviderId(id);
-          void loadProviderModels(id, providers);
-        }}
+        onProviderChange={handleProviderChange}
+        modelsLoading={modelsLoading}
+        inert={showSettings}
         models={models}
         model={model}
         onModelChange={setModel}
         thinking={thinking}
         onThinkingChange={setThinking}
         onUndo={() => void handleUndo()}
-        undoDisabled={stream.running}
-        onOpenSettings={() => setShowSettings(true)}
+        undoDisabled={stream.running || !workspaceId || !sessionId}
+        onOpenSettings={openSettings}
         onCompact={() => void handleCompact()}
         compactDisabled={stream.running || !sessionId}
         lastCompaction={lastCompactionBlock && lastCompactionBlock.type === 'compaction' ? `Compacted ${lastCompactionBlock.compacted_turn_count} turns · ${lastCompactionBlock.tokens_before} → ${lastCompactionBlock.tokens_after} tokens (est.)` : null}
@@ -696,40 +992,18 @@ export default function App(): React.JSX.Element {
         }
       />
       {showSettings && (
-        <Suspense fallback={<div className="p-4 text-sm">Loading settings…</div>}>
+        <Suspense fallback={<div role="dialog" aria-modal="true" aria-label="Loading settings" className="p-4 text-sm">Loading settings…</div>}>
         <SettingsView
-          onClose={() => setShowSettings(false)}
-          onSaved={() => {
-            void (async () => {
-              const [loadedProviders, loaded, themeView] = await Promise.all([
-                listProviders(),
-                getSettings().catch(() => null),
-                listThemes().catch(() => null),
-              ]);
-              setProviders(loadedProviders);
-              if (themeView) setThemeCatalog(themeView.themes);
-              if (loaded) {
-                setSettings(loaded);
-                const catalog = themeView?.themes ?? themeCatalog;
-                const selected = catalog.find((theme) => theme.id === loaded.general.theme) ?? catalog[0];
-                if (selected) applyTheme(selected, loaded.general.theme_mode);
-                // Pick up providers/models/defaults added in
-                // Settings, even when the saved provider is new.
-                const target = loaded.general.default_provider ?? providerId;
-                if (target) {
-                  setProviderId(target);
-                  void loadProviderModels(target, loadedProviders, loaded.general.default_model);
-                }
-              }
-            })();
-          }}
+          onClose={closeSettings}
+          onSaved={handleSettingsSaved}
           workspaceId={workspaceId}
         />
         </Suspense>
       )}
       <div
-        className={showSettings ? "hidden" : "flex flex-1 overflow-hidden"}
-        aria-hidden={showSettings}
+        className={showSettings ? "hidden" : "flex min-h-0 flex-1 overflow-hidden"}
+        aria-hidden={showSettings || undefined}
+        inert={showSettings}
       >
         <Sidebar
           workspaces={workspaces}
@@ -749,14 +1023,7 @@ export default function App(): React.JSX.Element {
             }
           }}
           onNewSession={() => void handleNewSession()}
-          onSelectSession={(id) => {
-            if (workspaceId) {
-              activeRunRef.current += 1;
-              setSessionQuery("");
-              setSearchResults(null);
-              void invoke("cancel_run").then(() => openSession(workspaceId, id));
-            }
-          }}
+          onSelectSession={(id) => void handleSelectSession(id)}
           onDeleteSession={(id) => {
             if (!workspaceId) return;
             const wsId = workspaceId;
@@ -794,13 +1061,16 @@ export default function App(): React.JSX.Element {
           {workspaceId && (
             <FileTree
               key={workspaceId}
-              load={async (path) => invoke("list_tree", { workspaceId, path })}
+              workspaceId={workspaceId}
+              load={handleLoadTree}
               edited={editedPaths}
               modified={modifiedPaths}
             />
           )}
           <GitSection
             status={gitState}
+            loading={gitLoading}
+            error={gitError}
             selectedPath={diffPath}
             onSelectFile={(path, staged) => void handleSelectDiffFile(path, staged)}
             onRefresh={() => {
@@ -814,6 +1084,7 @@ export default function App(): React.JSX.Element {
               path={diffPath}
               diff={diffText}
               staged={diffStaged}
+              onClose={closeDiff}
               onToggleStaged={(staged) => void handleSelectDiffFile(diffPath, staged)}
             />
           )}
@@ -821,14 +1092,14 @@ export default function App(): React.JSX.Element {
           <TodoPanel content={todoContent} />
           <div className="flex-1 overflow-hidden">
             {resumeAlerts.length > 0 && (
-            <div role="alert" className="mx-4 mt-2 rounded border border-warning bg-warning-bg px-3 py-2 text-sm bg-warning-bg">
+            <div role="alert" className="mx-4 mt-2 rounded border border-warning bg-warning-bg px-3 py-2 text-sm">
               {resumeAlerts.map((warning, index) => (
                 <p key={index}>
                   {warning.kind === "version_changed" && (
-                    <>`{warning.tool}` was v{warning.was} when this session ran; it is now v{warning.now} — history shows what it did then.</>
+                    <><code>{warning.tool}</code> was v{warning.was} when this session ran; it is now v{warning.now} — history shows what it did then.</>
                   )}
-                  {warning.kind === "disabled" && <>`{warning.tool}` is currently disabled.</>}
-                  {warning.kind === "removed" && <>`{warning.tool}` was removed.</>}
+                  {warning.kind === "disabled" && <><code>{warning.tool}</code> is currently disabled.</>}
+                  {warning.kind === "removed" && <><code>{warning.tool}</code> was removed.</>}
                 </p>
               ))}
             </div>
@@ -842,7 +1113,7 @@ export default function App(): React.JSX.Element {
             />
           </div>
           {stream.lastError && (
-            <section aria-label="Error" className="border-t border-danger bg-danger-bg px-4 py-2 bg-danger-bg">
+            <section role="alert" aria-label="Error" className="border-t border-danger bg-danger-bg px-4 py-2">
               <p className="text-sm text-danger">{stream.lastError}</p>
               {lastSent && (
                 <button
@@ -858,18 +1129,14 @@ export default function App(): React.JSX.Element {
           {approval && (
             <ApprovalCard
               prompt={approval}
-              onAnswer={(id, decision) => {
-                void invoke("answer_approval", { id, decision });
-                setApproval(null);
-              }}
+              pending={approvalPending}
+              onAnswer={(id, decision) => void answerApproval(id, decision)}
             />
           )}
           <AskUserPanel
             prompt={askUser}
-            onAnswer={(id, answer) => {
-              void invoke("answer_ask_user", { id, answer });
-              setAskUser(null);
-            }}
+            pending={askUserPending}
+            onAnswer={(id, answer) => void answerAskUser(id, answer)}
           />
           <Composer
             key={`${workspaceId ?? ""}:${sessionId ?? ""}`}
@@ -877,24 +1144,15 @@ export default function App(): React.JSX.Element {
             running={stream.running}
             onSend={(text, attachments) => void handleSend(text, attachments)}
             onStop={() => void handleStop()}
-            onEnqueue={(text, attachments) =>
-              void invoke("enqueue_message", { text, attachments })
-            }
-            onSteer={(text, attachments) =>
-              void invoke("steer_message", { text, attachments })
-            }
-            onDequeue={(index) => void invoke("dequeue_message", { index })}
-            onPickFiles={async (query) =>
-              workspaceId ? listFiles(workspaceId, query) : []
-            }
-            onAttachFile={async (path) => {
-              if (!workspaceId) throw new Error("Select a workspace first");
-              const content = await invoke<string>("read_attachment", { workspaceId, path });
-              return makeAttachment(path, content);
-            }}
+            sendDisabled={!workspaceId || !sessionId || !providerId || !model}
+            onEnqueue={handleEnqueue}
+            onSteer={handleSteer}
+            onDequeue={handleDequeue}
+            onPickFiles={handlePickFiles}
+            onAttachFile={handleAttachFile}
             onContextChange={handleContextChange}
           />
-          <footer className="border-t border-line px-4 py-1 text-xs text-muted border-line">
+          <footer role="status" aria-live="polite" className="border-t border-line px-4 py-1 text-xs text-muted">
             {status}
             {session && ` · ${session.stats.turn_count} turns · ↑ ${session.stats.prompt_tokens} ↓ ${session.stats.completion_tokens} tokens`}
           </footer>

@@ -10,16 +10,46 @@ export function resolvePalette(
   return isDark ? theme.colors.dark : theme.colors.light;
 }
 
-/** Apply a theme: set CSS custom properties consumed by the
- * semantic Tailwind tokens in index.css. */
+let activeTheme: Theme | null = null;
+let activeMode = "system";
+let systemQuery: MediaQueryList | null = null;
+
+function prefersDark(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function onSystemThemeChange(): void {
+  if (activeTheme && activeMode === "system") applyTheme(activeTheme, activeMode);
+}
+
+function syncSystemListener(mode: string): void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  if (mode === "system") {
+    if (systemQuery) return;
+    systemQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    if (typeof systemQuery.addEventListener === "function") {
+      systemQuery.addEventListener("change", onSystemThemeChange);
+    } else {
+      systemQuery.addListener(onSystemThemeChange);
+    }
+  } else if (systemQuery) {
+    if (typeof systemQuery.removeEventListener === "function") {
+      systemQuery.removeEventListener("change", onSystemThemeChange);
+    } else {
+      systemQuery.removeListener(onSystemThemeChange);
+    }
+    systemQuery = null;
+  }
+}
+
+/** Apply a theme and keep system-mode palettes in sync with the OS. */
 export function applyTheme(theme: Theme, mode: string): void {
   if (typeof document === "undefined") return;
-  const palette = resolvePalette(
-    theme,
-    mode,
-    typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches,
-  );
+  activeTheme = theme;
+  activeMode = mode;
+  const dark = mode === "dark" || (mode === "system" && prefersDark());
+  const palette = dark ? theme.colors.dark : theme.colors.light;
   const root = document.documentElement;
   for (const [token, value] of Object.entries(palette)) {
     root.style.setProperty(`--theme-${token}`, value);
@@ -31,19 +61,12 @@ export function applyTheme(theme: Theme, mode: string): void {
   for (const [size, value] of Object.entries(theme.radius ?? {})) {
     root.style.setProperty(`--radius-${size}`, value);
   }
-  // Page background for themes with translucent surfaces
-  // (e.g. frosted glass); cleared for opaque themes.
-  const background = theme.background?.[isDarkPalette(mode) ? "dark" : "light"];
-  document.body.style.background = background ?? "";
+  root.style.colorScheme = dark ? "dark" : "light";
   root.dataset.theme = theme.id;
   root.dataset.themeMode = mode;
-}
-
-function isDarkPalette(mode: string): boolean {
-  return (
-    mode === "dark" ||
-    (mode === "system" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches)
-  );
+  root.dataset.effectiveThemeMode = dark ? "dark" : "light";
+  // Page background for themes with translucent surfaces; cleared for
+  // opaque themes.
+  document.body.style.background = theme.background?.[dark ? "dark" : "light"] ?? "";
+  syncSystemListener(mode);
 }

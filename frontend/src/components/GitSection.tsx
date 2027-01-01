@@ -2,6 +2,8 @@ import type { RepoStatus } from "../lib/api";
 
 interface GitSectionProps {
   status: RepoStatus | null;
+  loading?: boolean;
+  error?: string | null;
   selectedPath: string | null;
   onSelectFile: (path: string, staged: boolean) => void;
   onRefresh: () => void;
@@ -11,13 +13,32 @@ interface GitSectionProps {
  * and changed files grouped by state. */
 export default function GitSection({
   status,
+  loading = false,
+  error = null,
   selectedPath,
   onSelectFile,
   onRefresh,
 }: GitSectionProps) {
+  if (loading) {
+    return (
+      <div role="status" className="border-t border-line px-3 py-2 text-sm text-muted">
+        Loading Git status…
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="border-t border-line px-3 py-2 text-sm">
+        <p role="alert" className="text-danger">Git status unavailable: {error}</p>
+        <button type="button" onClick={onRefresh} className="mt-1 rounded border border-line px-2 py-0.5 text-xs">
+          Retry
+        </button>
+      </div>
+    );
+  }
   if (!status) {
     return (
-      <div className="border-t border-line px-3 py-2 text-sm text-muted border-line">
+      <div className="border-t border-line px-3 py-2 text-sm text-muted">
         Not a git repository
       </div>
     );
@@ -51,7 +72,7 @@ export default function GitSection({
           group.files.length > 0 && (
             <div key={group.label} className="mb-1">
               <h3 className="text-xs font-semibold uppercase text-muted">{group.label}</h3>
-              <ul>
+              <ul className="virtualized-list">
                 {group.files.map((file) => (
                   <li key={file.path}>
                     <button
