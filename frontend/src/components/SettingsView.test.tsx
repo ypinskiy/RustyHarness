@@ -212,6 +212,47 @@ describe("Extensions tab", () => {
   });
 });
 
+describe("MCP editing", () => {
+  it("preserves a disabled server when saving edits", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_themes") return { themes: [], warnings: [] };
+      if (cmd === "get_settings") return settingsFixture;
+      if (cmd === "list_mcp_servers") {
+        return [{
+          id: "disabled",
+          healthy: false,
+          config: {
+            transport: "stdio",
+            command: "server-command",
+            args: [],
+            env: {},
+            url: null,
+            headers: {},
+            enabled: false,
+          },
+        }];
+      }
+      return undefined;
+    });
+    render(<SettingsView onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("LM Studio")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("tab", { name: "MCP" }));
+    await waitFor(() => expect(screen.getByText("disabled")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save server" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "save_mcp_server",
+        expect.objectContaining({
+          id: "disabled",
+          config: expect.objectContaining({ enabled: false }),
+        }),
+      ),
+    );
+  });
+});
+
 describe("General theme selection", () => {
   it("populates the theme dropdown from the startup scan", async () => {
     invokeMock.mockReset();

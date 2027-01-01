@@ -52,6 +52,7 @@ pub async fn connect_all(
             )),
             Ok(client) => match client.list_tools().await {
                 Err(e) => {
+                    client.shutdown().await;
                     report.servers.push((
                         id.clone(),
                         ServerStatus::Failed {

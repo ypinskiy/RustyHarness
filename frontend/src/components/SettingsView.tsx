@@ -710,6 +710,7 @@ function McpTab() {
   const [envText, setEnvText] = useState("");
   const [headersText, setHeadersText] = useState("");
   const [editing, setEditing] = useState(false);
+  const [enabled, setEnabled] = useState(true);
 
   const reload = () => void listMcpServers().then(setServers);
   useEffect(reload, []);
@@ -722,7 +723,7 @@ function McpTab() {
       env: transport === "stdio" ? parseKeyValues(envText) : {},
       url: transport === "http" ? url || null : null,
       headers: transport === "http" ? parseKeyValues(headersText) : {},
-      enabled: true,
+      enabled,
     });
     setId("");
     setCommand("");
@@ -731,6 +732,7 @@ function McpTab() {
     setEnvText("");
     setHeadersText("");
     setEditing(false);
+    setEnabled(true);
     reload();
   };
 
@@ -743,6 +745,7 @@ function McpTab() {
     setUrl(server.config.url ?? "");
     setEnvText(keyValuesText(server.config.env));
     setHeadersText(keyValuesText(server.config.headers));
+    setEnabled(server.config.enabled);
   };
 
   return (
@@ -785,6 +788,10 @@ function McpTab() {
         <label className="block text-sm">Server ID
           <input value={id} onChange={(e) => setId(e.target.value)} required className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1" />
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          Enabled
+        </label>
         <label className="block text-sm">Transport
           <select value={transport} onChange={(e) => setTransport(e.target.value as "stdio" | "http")} className="mt-1 block w-full rounded border px-2 py-1 border-line bg-surface-1">
             <option value="stdio">stdio (subprocess)</option>
@@ -819,7 +826,7 @@ function McpTab() {
             {editing ? "Save server" : "Add server"}
           </button>
           {editing && (
-            <button type="button" onClick={() => { setEditing(false); setId(""); }} className="rounded border px-3 py-1 text-sm border-line">
+            <button type="button" onClick={() => { setEditing(false); setId(""); setEnabled(true); }} className="rounded border px-3 py-1 text-sm border-line">
               Cancel
             </button>
           )}
@@ -1059,7 +1066,7 @@ function GeneralTab({
       {select("Thinking-card default", "thinking_card_default", [["expanded", "Expanded"], ["collapsed", "Collapsed"]])}
       {select("Steer default", "steer_default", [["queue", "Queue"], ["steer", "Steer"]])}
       {numberField("Checkpoint retention (0 = default)", "checkpoint_retention")}
-      {numberField("Output truncation cap, bytes (0 = uncapped)", "output_truncation_cap")}
+      {numberField("Output truncation cap, bytes (0 = default 32 KiB)", "output_truncation_cap")}
       {toggle("Secret detection (redact)", "secret_detection")}
       <button
         type="button"

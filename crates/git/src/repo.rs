@@ -80,6 +80,53 @@ pub trait GitRepo {
     fn diff(&self, path: &Path, file: &str, staged: bool) -> Result<String>;
 }
 
+fn untracked_patch(repo: &git2::Repository, file: &str) -> Option<String> {
+    let status = repo.status_file(Path::new(file)).ok()?;
+    if !status.contains(git2::Status::WT_NEW)
+        || status.intersects(
+            git2::Status::INDEX_NEW
+                | git2::Status::INDEX_MODIFIED
+                | git2::Status::INDEX_DELETED
+                | git2::Status::INDEX_RENAMED
+                | git2::Status::INDEX_TYPECHANGE,
+        )
+    {
+        return None;
+    }
+    let relative = Path::new(file);
+    if relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    let root = repo.workdir()?.canonicalize().ok()?;
+    let path = root.join(relative).canonicalize().ok()?;
+    if !path.starts_with(&root) || !path.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let content = String::from_utf8_lossy(&bytes);
+    let line_count = content.split_inclusive('\n').count();
+    let mut out = format!(
+        "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,{line_count} @@\n"
+    );
+    for line in content.split_inclusive('\n') {
+        out.push('+');
+        out.push_str(line);
+        if !line.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
 /// `git2`-backed repository access (ADR 0003).
 #[derive(Debug, Default)]
 pub struct Git2Repo;
@@ -90,15 +137,19 @@ impl Git2Repo {
         Self
     }
 
-    fn open(path: &Path) -> Result<git2::Repository> {
-        git2::Repository::discover(path)
-            .map_err(|_| GitError::NotARepository(path.display().to_string()))
+    pub(crate) fn open(path: &Path) -> Result<git2::Repository> {
+        git2::Repository::open_ext(
+            path,
+            git2::RepositoryOpenFlags::NO_SEARCH,
+            [] as [&std::ffi::OsStr; 0],
+        )
+        .map_err(|_| GitError::NotARepository(path.display().to_string()))
     }
 }
 
 impl GitRepo for Git2Repo {
     fn is_repo(&self, path: &Path) -> bool {
-        git2::Repository::discover(path).is_ok()
+        Self::open(path).is_ok()
     }
 
     fn status(&self, path: &Path) -> Result<RepoStatus> {
@@ -188,9 +239,13 @@ impl GitRepo for Git2Repo {
                 repo.diff_tree_to_index(Some(&empty_tree), None, Some(&mut opts))?
             }
         } else {
+            opts.include_untracked(true).recurse_untracked_dirs(true);
             repo.diff_index_to_workdir(None, Some(&mut opts))?
         };
         if diff.deltas().count() == 0 {
+            if !staged && let Some(patch) = untracked_patch(&repo, file) {
+                return Ok(patch);
+            }
             return Err(GitError::Message(format!("no diff for {file}")));
         }
         let mut out = String::new();
@@ -208,6 +263,15 @@ impl GitRepo for Git2Repo {
             }
             true
         })?;
+        if out.is_empty()
+            && !staged
+            && let Some(patch) = untracked_patch(&repo, file)
+        {
+            return Ok(patch);
+        }
+        if out.is_empty() {
+            return Err(GitError::Message(format!("no diff for {file}")));
+        }
         Ok(out)
     }
 }
@@ -300,6 +364,27 @@ mod tests {
         assert!(diff.contains("-line2"), "{diff}");
         assert!(diff.contains("+changed"), "{diff}");
         assert!(git.diff(&path, "missing.txt", false).is_err());
+    }
+
+    #[test]
+    fn nested_workspace_does_not_use_parent_repository() {
+        let (_dir, path) = init_repo();
+        let nested = path.join("nested-workspace");
+        std::fs::create_dir(&nested).unwrap();
+        let git = Git2Repo::new();
+        assert!(!git.is_repo(&nested));
+        assert!(matches!(
+            git.status(&nested),
+            Err(GitError::NotARepository(_))
+        ));
+    }
+
+    #[test]
+    fn unstaged_diff_includes_untracked_file() {
+        let (_dir, path) = init_repo();
+        write(&path, "new.txt", "new content\n");
+        let diff = Git2Repo::new().diff(&path, "new.txt", false).unwrap();
+        assert!(diff.contains("+new content"), "{diff}");
     }
 
     #[test]

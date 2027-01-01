@@ -289,6 +289,19 @@ pub fn estimate_tokens_with(
     crate::tokenizer::estimate_text_tokens(&text, kind)
 }
 
+/// Estimate the complete request context, including the system prompt.
+/// Keeping this in one helper prevents compaction from measuring only
+/// the transcript while the provider receives a larger prompt.
+#[must_use]
+pub fn estimate_tokens_with_system(
+    system_prompt: &str,
+    messages: &[crate::model::Message],
+    kind: crate::tokenizer::TokenizerKind,
+) -> usize {
+    crate::tokenizer::estimate_text_tokens(system_prompt, kind)
+        .saturating_add(estimate_tokens_with(messages, kind))
+}
+
 /// Render an attachment into a text block for the user message.
 #[must_use]
 pub fn attachment_block_text(name: &str, content: &str) -> String {

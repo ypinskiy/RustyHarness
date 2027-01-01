@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod error;
 pub mod execute;
 pub mod manifest;
+pub mod process;
 pub mod seed;
 pub mod tool;
 pub mod truncate;

@@ -127,6 +127,27 @@ fn glob_matches_inside_workspace() {
     assert!(out.contains("src/main.rs"), "{out}");
     assert!(out.contains("src/deep/util.rs"), "{out}");
     assert!(!out.contains("README"));
+    let traversal = run(
+        "glob",
+        dir.path(),
+        &serde_json::json!({"pattern": "../outside/*.rs"}),
+    );
+    assert_eq!(traversal["is_error"], serde_json::json!(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn glob_rejects_symlink_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.rs"), "").unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+    let result = run(
+        "glob",
+        dir.path(),
+        &serde_json::json!({"pattern": "link/*.rs"}),
+    );
+    assert!(!content(&result).contains("secret.rs"));
 }
 
 #[test]

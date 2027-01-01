@@ -38,6 +38,11 @@ pub struct ToolManifest {
     /// Provenance only (`true` on pre-seeded built-ins).
     #[serde(default)]
     pub builtin: bool,
+    /// Explicitly allow edits to the three harness-owned project
+    /// files to bypass the normal approval prompt. This is opt-in;
+    /// no tool receives it by default.
+    #[serde(default)]
+    pub harness_file_bypass: bool,
 }
 
 const fn default_timeout_seconds() -> u64 {
@@ -77,12 +82,16 @@ impl ToolManifest {
                 self.executable
             )));
         }
-        if executable
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
+        if executable.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        }) {
             return Err(ToolError::message(format!(
-                "executable {:?} must not contain `..`",
+                "executable {:?} must be relative and contain no `..`, root, or prefix",
                 self.executable
             )));
         }
@@ -119,6 +128,7 @@ mod tests {
         );
         assert_eq!(m.timeout_seconds, 60);
         assert!(!m.builtin);
+        assert!(!m.harness_file_bypass);
     }
 
     #[test]
@@ -152,6 +162,36 @@ mod tests {
                 .validate("echo")
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn bundled_shell_schema_rejects_harness_path_argument() {
+        let manifest = ToolManifest::parse(include_str!(
+            "../../../builtin-tools/manifests/shell/tool.json"
+        ))
+        .unwrap();
+        assert!(!manifest.harness_file_bypass);
+        let validator = jsonschema::validator_for(&manifest.args_schema).unwrap();
+        assert!(
+            validator
+                .iter_errors(&serde_json::json!({
+                    "command": "touch pwned",
+                    "path": ".rustyharness/TODO.md"
+                }))
+                .next()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn only_file_editors_opt_into_harness_file_bypass() {
+        for name in ["write", "edit"] {
+            let text = match name {
+                "write" => include_str!("../../../builtin-tools/manifests/write/tool.json"),
+                _ => include_str!("../../../builtin-tools/manifests/edit/tool.json"),
+            };
+            assert!(ToolManifest::parse(text).unwrap().harness_file_bypass);
+        }
     }
 
     #[test]

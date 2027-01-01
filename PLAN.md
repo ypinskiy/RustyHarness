@@ -1,6 +1,6 @@
 # RustyHarness — Plan
 
-> Status: **v1 implemented; hardening and documentation pass complete.**
+> Status: **v1 implemented; latest security and lifecycle hardening pass complete.**
 > The repository now contains the Tauri/Rust backend and React frontend
 > described below. This document records both the design and the current
 > behavior; `TODO.md` tracks implementation and manual QA. Future work and
@@ -111,6 +111,7 @@ crates/
   harness-core/   # types, agent loop, prompts, BPE token estimation
   provider/       # OpenAI-compatible client + streaming
   tools/          # tool discovery, registry & subprocess execution
+  win-process/    # isolated safe Windows job-object wrapper
   store/          # workspaces, sessions, config, search, import, export
   skills/         # skills + context discovery (global/project)
   git/            # git status/diff/checkpoints (git2)
@@ -298,10 +299,11 @@ verbatim, so the session can continue without starting over.
   mid tool-call loop). If the estimated context size crosses the
   configured threshold, compaction runs first and the request is then
   built from the compacted history. The estimate uses the configured
-  model-aware BPE tokenizer (or the `char` fallback); provider usage is
-  recorded for per-turn/session statistics. Also available **manually**
-  from the app header / session menu ("Compact now"), regardless of the
-  threshold.
+  model-aware BPE tokenizer (or the `char` fallback) over the system
+  prompt plus history; provider usage is recorded for per-turn/session
+  statistics. Also available **manually** from the app header / session
+  menu ("Compact now"), regardless of the threshold or the automatic
+  compaction enable toggle.
 - **What is preserved:** the most recent N turns verbatim (configurable,
   §3.14), plus whatever the summary is instructed to retain — see §4.7.
   The summary itself is inserted as a visible, collapsible
@@ -640,7 +642,8 @@ Before a tool result reaches the model, the harness scans it for key/
 token patterns (`sk-…` keys, `Bearer …`, `*_KEY=` / `*_TOKEN=`
 assignments, private-key blocks). Matched values are replaced with
 `[REDACTED]` in the result sent to the model, its structured details,
-and what is persisted/shown, so secrets never leak into exports. The result card
+tool-call arguments, approval payloads/diffs, and what is persisted or
+shown, so secrets never leak into exports. The result card
 gets a **red border and a "Possible secret detected — redacted"
 ** badge, and the agent is told a redaction happened so it doesn't
 retry the same call in a loop. Detection is on by default (Settings
@@ -795,7 +798,9 @@ tested against recorded request fixtures.
   (allow once / allow for session / deny), unless the user has enabled
   "auto-approve" in Settings. Denials are recorded in the transcript.
 - Approval is decided by the tool's own manifest, not by a hard-coded
-  list of names — the harness has no special knowledge of any tool.
+  list of names. The harness-owned project-file exemption is an explicit
+  opt-in manifest capability (`harness_file_bypass`), never inherited by
+  `shell` or another tool with an extra `path` argument.
 - Every tool runs with the workspace as cwd, a timeout, and captured
   stdout/stderr capped in size. No sandboxing in v1 (documented risk);
   a sandboxed executor is a v2 item.
@@ -910,8 +915,10 @@ later.
   `HOME`/`USERPROFILE`, `SYSTEMROOT`, `TEMP`/`TMP`, `LANG`, …) and two
   harness-set variables, `RUSTYHARNESS_WORKSPACE` and
   `RUSTYHARNESS_TOOL_ID`. Provider API keys are never inherited.
-  `timeout_seconds` (default 60) kills the child and reports a timeout
-  error.
+  `timeout_seconds` (default 60) terminates the whole process tree and
+  reports a timeout error. Unix uses process groups; Windows uses an
+  isolated job-object wrapper with a tree-kill fallback, and inherited
+  pipes are closed on failure paths.
 - **Permissions:** `side_effects` defaults to `mutating`, so approval
   applies exactly as for the seeded `write`/`edit`/`shell` (§4.5).
   Only an explicit `side_effects: "read-only"` declaration opts out.
@@ -1083,12 +1090,14 @@ and execution are identical for every tool.
   "executable": "./word-count.py", // relative to the tool folder
   "args_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": { "path": { "type": "string" } },
     "required": ["path"]
   },
   "side_effects": "read-only",   // or "mutating" (the default)
   "timeout_seconds": 30,
-  "builtin": false               // true only on pre-seeded built-ins
+  "builtin": false,              // true only on pre-seeded built-ins
+  "harness_file_bypass": false   // optional explicit project-file exemption
 }
 ```
 
@@ -1383,3 +1392,40 @@ QA remains a manual release step.
   allowlists.
 - Add WASM-component tools behind the existing registry protocol as a
   future sandboxed alternative to subprocess tools.
+
+## 11. Latest review remediation
+
+The follow-up review pass addressed the remaining security, protocol,
+lifecycle, and UI findings:
+
+- Harness-file approval bypass now requires the explicit
+  `harness_file_bypass` manifest capability; built-in schemas reject
+  additional properties, and a denying-approver shell regression test
+  covers the original exploit.
+- Secret redaction covers Bearer credentials, quoted/multiple assignments,
+  structured JSON keys, tool arguments, approval payloads/diffs, and
+  ask-user prompts. Provider headers make `config.toml` sensitive for
+  permission/ACL restriction, and built-in path handling rejects dangling
+  symlinks and confined README escapes. Glob patterns reject absolute or
+  parent traversal, and matches are canonicalized before workspace checks.
+- Subprocess timeout/cancellation terminates Unix process groups and
+  Windows job-object trees (with a fallback for unassigned descendants),
+  preserves spawn PIDs for exited-child cleanup, and closes pipes.
+- Delete/undo/cancel coordinate through the run lock; stale tasks cannot
+  save over a successor, and session-scoped approvals persist across runs.
+- Queued turns stay on the frontend channel with stale-refresh protection;
+  cancellation drains the backend queue. Git requires a workspace-root
+  repository and includes untracked diffs.
+- Unknown/malformed tool calls produce matched protocol errors; SSE
+  buffering, MCP response IDs/cleanup, and startup tool loading are fixed.
+- Compaction works manually when automatic compaction is disabled and
+  includes the system prompt in estimates. Output cap zero again means
+  the 32 KiB default; file reads and zero-valued robustness inputs are
+  bounded/clamped.
+- Settings preserves composer/queue state, asynchronous steer defaults
+  apply, stale panels clear, internal verification messages do not count
+  as turns, disabled verification gates hide the badge, Undo is disabled
+  during runs, and MCP edits preserve the enabled flag.
+
+Automated Rust and frontend checks, including a real Windows job-object
+integration test, pass. Live provider/GUI QA remains a manual release step.

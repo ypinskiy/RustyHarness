@@ -125,13 +125,7 @@ impl HttpClient {
                 .text()
                 .await
                 .map_err(|e| McpError::Transport(format!("reading {method} response: {e}")))?;
-            match jsonrpc::parse_inbound(&text)? {
-                Inbound::Result { result, .. } => Ok(result),
-                Inbound::Error { error, .. } => Err(error),
-                _ => Err(McpError::bad_response(format!(
-                    "unexpected {method} response: {text}"
-                ))),
-            }
+            parse_json_response(&text, next_id)
         }
     }
 
@@ -206,6 +200,17 @@ impl HttpClient {
     }
 }
 
+fn parse_json_response(text: &str, request_id: u64) -> std::result::Result<Value, McpError> {
+    match jsonrpc::parse_inbound(text)? {
+        Inbound::Result { id, result } if id == request_id => Ok(result),
+        Inbound::Error { id, error } if id == request_id => Err(error),
+        Inbound::Result { id, .. } | Inbound::Error { id, .. } => Err(McpError::bad_response(
+            format!("response id {id} does not match request id {request_id}"),
+        )),
+        _ => Err(McpError::bad_response("expected a JSON-RPC response")),
+    }
+}
+
 #[async_trait]
 impl McpClient for HttpClient {
     fn server_info(&self) -> &ServerInfo {
@@ -244,5 +249,23 @@ impl McpClient for HttpClient {
 
     async fn shutdown(&self) {
         // HTTP servers hold no local process; nothing to tear down.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_response_must_match_request_id() {
+        let response = r#"{"jsonrpc":"2.0","id":7,"result":{"ok":true}}"#;
+        assert_eq!(
+            parse_json_response(response, 7).unwrap(),
+            json!({"ok": true})
+        );
+        assert!(parse_json_response(response, 8).is_err());
+        let error = r#"{"jsonrpc":"2.0","id":9,"error":{"code":-1,"message":"bad"}}"#;
+        assert!(parse_json_response(error, 9).is_err());
+        assert!(parse_json_response(error, 10).is_err());
     }
 }

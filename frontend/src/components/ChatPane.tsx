@@ -164,7 +164,7 @@ function TurnFooter({ turn }: { turn: TurnRecord }) {
       ↑ {(turn.prompt_tokens / 1000).toFixed(1)}k · ↓ {(turn.completion_tokens / 1000).toFixed(1)}k ·{" "}
       {(turn.total_tokens / 1000).toFixed(1)}k total{turn.estimated ? " (est.)" : ""} · {turn.model} · Took{" "}
       {formatElapsed(turn.active_ms)}
-      {turn.mutations > 0 &&
+      {turn.mutations > 0 && turn.verification_enabled !== false &&
         (turn.verified ? (
           <span className="ml-2 rounded bg-success-bg px-1 text-success bg-success-bg">verified</span>
         ) : (
@@ -191,7 +191,8 @@ export default function ChatPane({
   onFork?: (messageId: string) => void;
   thinkingCardDefault?: string;
 }) {
-  if (messages.length === 0) {
+  const visibleMessages = messages.filter((message) => !message.internal);
+  if (visibleMessages.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-muted">
         <p>Send a message to start a session.</p>
@@ -201,15 +202,15 @@ export default function ChatPane({
   const turnIndexAt = (index: number): number => {
     let count = 0;
     for (let i = 0; i <= index; i += 1) {
-      if (messages[i].role === "user") count += 1;
+      if (visibleMessages[i].role === "user") count += 1;
     }
     return count;
   };
   return (
     <div className="space-y-4 overflow-auto px-4 py-4" aria-label="Transcript">
-      {messages.map((message, index) => {
+      {visibleMessages.map((message, index) => {
         const isLastOfTurn =
-          index === messages.length - 1 || messages[index + 1].role === "user";
+          index === visibleMessages.length - 1 || visibleMessages[index + 1].role === "user";
         const turn = isLastOfTurn ? turns[turnIndexAt(index) - 1] : undefined;
         return (
           <div key={message.id} className="space-y-2">

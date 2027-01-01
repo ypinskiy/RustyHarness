@@ -6,6 +6,7 @@
   "executable": "./list_dir",
   "args_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
       "path": {
         "type": "string"

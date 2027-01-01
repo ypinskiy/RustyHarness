@@ -37,6 +37,7 @@ export interface TurnRecord {
   tool_calls: number;
   mutations: number;
   verified: boolean;
+  verification_enabled?: boolean;
   started_at: string;
 }
 
@@ -97,6 +98,7 @@ export interface Message {
   role: "user" | "assistant" | "tool" | "system";
   created_at: string;
   steered: boolean;
+  internal?: boolean;
   blocks: Block[];
 }
 

@@ -37,6 +37,8 @@ pub struct StdioClient {
     next_id: std::sync::atomic::AtomicU64,
     request_timeout: Duration,
     child: AsyncMutex<Option<Child>>,
+    process_id: Option<u32>,
+    process_tree: tools::process::ProcessTreeGuard,
 }
 
 impl StdioClient {
@@ -74,6 +76,7 @@ impl StdioClient {
     /// # Panics
     ///
     /// Panics if the internal pending-request lock is poisoned.
+    #[allow(clippy::too_many_lines)]
     pub async fn connect_with_workspace(
         id: &str,
         command: &str,
@@ -87,6 +90,8 @@ impl StdioClient {
         let mut cmd = command_for(Path::new(command));
         cmd.current_dir(&workspace);
         cmd.kill_on_drop(true);
+        tools::process::configure_tokio(&mut cmd);
+        let mut process_tree = tools::process::ProcessTreeGuard::new();
         for arg in args {
             cmd.arg(arg);
         }
@@ -116,11 +121,20 @@ impl StdioClient {
             name: id.to_string(),
             source,
         })?;
+        let process_id = child.id();
+        process_tree.assign(process_id);
         let Some(stdin) = child.stdin.take() else {
+            let running = child.id().is_some();
+            process_tree
+                .kill_tokio(&mut child, process_id, running)
+                .await;
             return Err(McpError::bad_response("stdio server stdin was not piped"));
         };
         let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill().await;
+            let running = child.id().is_some();
+            process_tree
+                .kill_tokio(&mut child, process_id, running)
+                .await;
             return Err(McpError::bad_response("stdio server stdout was not piped"));
         };
         // Drain stderr so a chatty server cannot block on a full pipe.
@@ -164,7 +178,16 @@ impl StdioClient {
         });
         let stdin = AsyncMutex::new(stdin);
         let next_id = std::sync::atomic::AtomicU64::new(1);
-        let server_info = handshake(id, &stdin, &pending, &next_id).await?;
+        let server_info = match handshake(id, &stdin, &pending, &next_id).await {
+            Ok(info) => info,
+            Err(error) => {
+                let running = child.id().is_some();
+                process_tree
+                    .kill_tokio(&mut child, process_id, running)
+                    .await;
+                return Err(error);
+            }
+        };
         Ok(Self {
             id: id.to_string(),
             server_info,
@@ -173,6 +196,8 @@ impl StdioClient {
             next_id,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             child: AsyncMutex::new(Some(child)),
+            process_id,
+            process_tree,
         })
     }
 
@@ -319,8 +344,10 @@ impl McpClient for StdioClient {
 
     async fn shutdown(&self) {
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            let running = child.id().is_some();
+            self.process_tree
+                .kill_tokio(&mut child, self.process_id, running)
+                .await;
         }
     }
 }

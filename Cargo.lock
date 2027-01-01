@@ -275,6 +275,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tools",
 ]
 
 [[package]]
@@ -4921,6 +4922,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
+ "win-process",
 ]
 
 [[package]]
@@ -5448,6 +5450,14 @@ dependencies = [
  "thiserror 2.0.27",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "win-process"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

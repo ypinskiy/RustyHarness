@@ -115,6 +115,7 @@ export default function App(): React.JSX.Element {
   }, [sessionId, workspaceId]);
   const sessionsRequestRef = useRef(0);
   const activeRunRef = useRef(0);
+  const streamRevisionRef = useRef(0);
 
   const refreshGitStatus = useCallback(async (wsId: string) => {
     try {
@@ -212,6 +213,12 @@ export default function App(): React.JSX.Element {
 
   const openSession = useCallback(async (wsId: string, sessId: string) => {
     activeRunRef.current += 1;
+    setApproval(null);
+    setAskUser(null);
+    setDiffPath(null);
+    setDiffText("");
+    setLastSent(null);
+    setLastAttachments([]);
     const run = activeRunRef.current;
     selectionRef.current = { workspaceId: wsId, sessionId: sessId };
     const loaded = await loadSession(wsId, sessId);
@@ -287,7 +294,9 @@ export default function App(): React.JSX.Element {
     if (!workspaceId || !sessionId) return;
     activeRunRef.current += 1;
     const run = activeRunRef.current;
-    setStream((current) => ({ ...current, running: false }));
+    setApproval(null);
+    setAskUser(null);
+    setStream((current) => ({ ...current, running: false, lastError: null }));
     setStatus("Stopping…");
     try {
       await invoke("cancel_run");
@@ -315,6 +324,9 @@ export default function App(): React.JSX.Element {
         setStatus("Select a workspace and session first.");
         return;
       }
+      setApproval(null);
+      setAskUser(null);
+      setStream((current) => ({ ...current, lastError: null }));
       setLastSent(text);
       setLastAttachments(attachments);
       const runId = ++activeRunRef.current;
@@ -327,16 +339,19 @@ export default function App(): React.JSX.Element {
         ) {
           return;
         }
+        streamRevisionRef.current += 1;
         setStream((current) => reduceStream(current, event));
         if (event.type === "turn_done") {
-          // turn_done is final; ignore any late events from this channel.
-          activeRunRef.current += 1;
-          const refreshRun = activeRunRef.current;
+          // A queued batch emits one turn_done per turn on this channel.
+          // Keep the channel alive for later turns; a newer event makes
+          // any in-flight session refresh stale.
+          const refreshRevision = streamRevisionRef.current;
           setStatus(`Turn done (${event.status})`);
           void loadSession(workspaceId, sessionId)
             .then((loaded) => {
               if (
-                activeRunRef.current !== refreshRun ||
+                activeRunRef.current !== runId ||
+                streamRevisionRef.current !== refreshRevision ||
                 selectionRef.current.workspaceId !== workspaceId ||
                 selectionRef.current.sessionId !== sessionId
               ) {
@@ -349,7 +364,8 @@ export default function App(): React.JSX.Element {
             })
             .catch((error) => {
               if (
-                activeRunRef.current === refreshRun &&
+                activeRunRef.current === runId &&
+                streamRevisionRef.current === refreshRevision &&
                 selectionRef.current.sessionId === sessionId
               ) {
                 setStatus(`Could not refresh session: ${String(error)}`);
@@ -402,6 +418,10 @@ export default function App(): React.JSX.Element {
   const handleSelectWorkspace = useCallback(
     async (id: string) => {
       activeRunRef.current += 1;
+      setApproval(null);
+      setAskUser(null);
+      setDiffPath(null);
+      setDiffText("");
       selectionRef.current = { workspaceId: id, sessionId: null };
       setSession(null);
       setSessionId(null);
@@ -473,7 +493,9 @@ export default function App(): React.JSX.Element {
   const handleImportSession = useCallback(
     async (json: string) => {
       if (!workspaceId) return;
+      activeRunRef.current += 1;
       try {
+        await invoke("cancel_run");
         const imported = await importSession(workspaceId, json);
         await refreshSessions(workspaceId);
         setSessionQuery("");
@@ -490,6 +512,7 @@ export default function App(): React.JSX.Element {
   const handleNewSession = useCallback(async () => {
     if (!workspaceId) return;
     activeRunRef.current += 1;
+    await invoke("cancel_run");
     const created = await createSession(workspaceId);
     await refreshSessions(workspaceId);
     await openSession(workspaceId, created.id);
@@ -543,6 +566,7 @@ export default function App(): React.JSX.Element {
       if (!workspaceId || !sessionId) return;
       activeRunRef.current += 1;
       try {
+        await invoke("cancel_run");
         const forked = await forkSession(workspaceId, sessionId, messageId);
         setStatus(`Forked session ${forked.id.slice(0, 8)}…`);
         await openSession(workspaceId, forked.id);
@@ -655,6 +679,7 @@ export default function App(): React.JSX.Element {
         thinking={thinking}
         onThinkingChange={setThinking}
         onUndo={() => void handleUndo()}
+        undoDisabled={stream.running}
         onOpenSettings={() => setShowSettings(true)}
         onCompact={() => void handleCompact()}
         compactDisabled={stream.running || !sessionId}
@@ -702,8 +727,10 @@ export default function App(): React.JSX.Element {
         />
         </Suspense>
       )}
-      {!showSettings && (
-      <div className="flex flex-1 overflow-hidden">
+      <div
+        className={showSettings ? "hidden" : "flex flex-1 overflow-hidden"}
+        aria-hidden={showSettings}
+      >
         <Sidebar
           workspaces={workspaces}
           selectedWorkspaceId={workspaceId}
@@ -845,6 +872,7 @@ export default function App(): React.JSX.Element {
             }}
           />
           <Composer
+            key={`${workspaceId ?? ""}:${sessionId ?? ""}`}
             defaultSteerMode={settings?.general.steer_default}
             running={stream.running}
             onSend={(text, attachments) => void handleSend(text, attachments)}
@@ -872,7 +900,6 @@ export default function App(): React.JSX.Element {
           </footer>
         </main>
       </div>
-      )}
     </div>
   );
 }

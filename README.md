@@ -18,11 +18,14 @@ directory moves the whole installation.
 > session search/import, approval diff previews, workspace tool policies,
 > and model-aware token estimation. Automated Rust and frontend checks
 > pass. The static code review (see [PLAN §10](PLAN.md#10-code-review-current-pass))
-> and its bug-fix pass are complete, including workspace routing,
-> confinement, streaming, persistence, MCP, provider, credential, and
-> frontend-state fixes; live provider/GUI QA remains a manual release
-> step. Executable native or WASM extension runtimes are not included in
-> the current scope.
+> and its bug-fix passes are complete, including workspace routing,
+> confinement, streaming, persistence, MCP, provider, credential,
+> process-tree, run-lifecycle, and frontend-state fixes. The latest pass
+> also adds manifest-scoped approval exemptions, structured secret
+> redaction, Windows job-object cleanup, and queued-turn lifecycle
+> hardening; live provider/GUI QA remains a manual release step.
+> Executable native or WASM extension runtimes are not included in the
+> current scope.
 
 ## Requirements
 
@@ -96,7 +99,9 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   launch and editable/restorable. Discovery runs at startup and is
   refreshed when Tools settings are opened; each run builds a fresh
   registry. Read-only calls run in parallel and huge outputs are
-  truncated with an "N lines omitted" marker.
+  truncated with an "N lines omitted" marker. Built-in schemas reject
+  extra arguments, and timeout/cancellation terminates the complete
+  process tree (Unix process groups / Windows job objects).
 - **Todo tool** — a Pi-compatible internal `todo` tool with `read`/`write`
   actions, stable IDs, statuses, priorities, and a 100-item limit. Snapshots
   persist in session tool results and follow the active branch across reloads,
@@ -107,9 +112,9 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   configured verification tool (e.g. a test runner); otherwise the
   turn footer shows a "Tests not confirmed" badge.
 - **Git & undo** — sidebar status (branch, ahead/behind, staged/
-  unstaged/untracked), expandable diffs, checkpoints before the first
-  mutation of a turn, verified pre/post snapshots, conflict-refusing
-  restore, and one-click undo.
+  unstaged/untracked), expandable diffs including untracked files,
+  checkpoints before the first mutation of a turn, verified pre/post
+  snapshots, conflict-refusing restore, and run-safe one-click undo.
 - **Diagnostics** — auto-detected check commands (cargo, npm run build,
   tsc, pytest, go, Maven, Gradle) run after edits; failures are
   injected into the agent's next request.
@@ -120,12 +125,16 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   automatic at a configurable threshold, manual via "Compact now".
   The configurable tokenizer uses model-aware BPE (`auto`,
   `cl100k_base`, `o200k_base`) with a `char` fallback for context and
-  compaction estimates; provider usage is recorded for token statistics.
+  compaction estimates (system prompt included); provider usage is
+  recorded for token statistics. Manual compaction also works when
+  automatic compaction is disabled.
 - **MCP** — stdio and Streamable HTTP servers surfaced as
   `mcp:<server>:<tool>`, with editable environment variables and headers.
-- **Safety** — tool results and structured details containing detected
-  key/token pairs are redacted and shown with a red border; bundled file tools enforce
-  workspace confinement.
+- **Safety** — tool results, structured details, tool arguments, and
+  approval payloads containing detected key/token pairs are redacted and
+  shown with a red border; provider headers receive restricted config
+  permissions, and bundled file tools enforce workspace confinement,
+  including glob pattern and canonical-match checks.
 - **Themes** — bundled `default` and `Dark Frosted Glass` themes
   (design-token JSON, light/dark); drop your own files into
   `themes/` and switch them from Settings → General.

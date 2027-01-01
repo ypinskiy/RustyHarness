@@ -21,6 +21,7 @@ interface HeaderProps {
   onThinkingChange: (level: string) => void;
   context: { used: number; total: number; estimated: boolean; breakdown: ContextBreakdown } | null;
   onUndo?: () => void;
+  undoDisabled?: boolean;
   onOpenSettings?: () => void;
   onCompact?: () => void;
   compactDisabled?: boolean;
@@ -40,6 +41,7 @@ export default function Header({
   onThinkingChange,
   context,
   onUndo,
+  undoDisabled = false,
   onOpenSettings,
   onCompact,
   compactDisabled,
@@ -115,7 +117,8 @@ export default function Header({
           <button
             type="button"
             onClick={onUndo}
-            className="rounded border border-line px-2 py-1 text-sm border-line"
+            disabled={undoDisabled}
+            className="rounded border border-line px-2 py-1 text-sm border-line disabled:opacity-50"
           >
             Undo last turn
           </button>

@@ -23,6 +23,25 @@ describe("Header", () => {
     expect(screen.getByLabelText("Model")).toHaveValue("");
   });
 
+  it("disables undo while a run is active", () => {
+    render(
+      <Header
+        providers={[]}
+        providerId=""
+        onProviderChange={vi.fn()}
+        models={[]}
+        model=""
+        onModelChange={vi.fn()}
+        thinking="medium"
+        onThinkingChange={vi.fn()}
+        context={null}
+        onUndo={vi.fn()}
+        undoDisabled
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Undo last turn" })).toBeDisabled();
+  });
+
   it("shows capabilities for the selected model", () => {
     render(
       <Header

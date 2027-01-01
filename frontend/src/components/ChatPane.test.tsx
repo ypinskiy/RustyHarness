@@ -80,6 +80,27 @@ describe("ChatPane", () => {
     expect(screen.getByText("fn main() {}")).toBeInTheDocument();
   });
 
+  it("hides internal verification messages and disabled-gate badges", () => {
+    const messages = fixture();
+    messages.splice(1, 0, {
+      id: "internal-verification",
+      role: "user",
+      created_at: "2026-12-28T10:00:01Z",
+      steered: false,
+      internal: true,
+      blocks: [{ type: "text", text: "internal verification instruction" }],
+    });
+    render(
+      <ChatPane
+        messages={messages}
+        turns={[{ ...turn, mutations: 1, verified: false, verification_enabled: false }]}
+      />,
+    );
+    expect(screen.queryByText("internal verification instruction")).not.toBeInTheDocument();
+    expect(screen.queryByText("Tests not confirmed")).not.toBeInTheDocument();
+    expect(screen.getByText(/↑ 18\.2k · ↓ 1\.4k/)).toBeInTheDocument();
+  });
+
   it("shows a red border and redaction badge for flagged results", () => {
     const messages = fixture();
     const call = messages[1].blocks[1];

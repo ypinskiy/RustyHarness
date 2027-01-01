@@ -80,6 +80,7 @@ pub fn definition() -> ToolDefinition {
         description: "Manage a persistent todo list. Use action='read' to retrieve the current list, or action='write' with the complete todos array to replace it. Each todo has a stable unique id, content, status (pending, in_progress, completed, cancelled), and priority (low, medium, high). Status defaults to pending and priority to medium. A list can contain at most 100 todos, and IDs must be unique. Use todo when the user asks to plan, update, or track a task list; when writing, provide the full array including unchanged items and reuse stable IDs.".to_string(),
         parameters: json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "action": {
                     "type": "string",
@@ -92,6 +93,7 @@ pub fn definition() -> ToolDefinition {
                     "description": "Required when action='write': the full todo list, which replaces the previous one",
                     "items": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "id": { "type": "string", "description": "Stable unique identifier for the task, reused across updates" },
                             "content": { "type": "string", "description": "Brief description of the task" },

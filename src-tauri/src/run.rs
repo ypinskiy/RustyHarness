@@ -114,6 +114,26 @@ pub struct ApprovalPrompt {
     pub diff: Option<String>,
 }
 
+fn approval_args(backend: &Backend, args: &serde_json::Value) -> serde_json::Value {
+    if backend.config.lock().unwrap().general.secret_detection {
+        harness_core::secrets::redact_json_secrets(args)
+    } else {
+        args.clone()
+    }
+}
+
+fn redact_text(backend: &Backend, text: &str) -> String {
+    if backend.config.lock().unwrap().general.secret_detection {
+        harness_core::secrets::detect_and_redact(text).0
+    } else {
+        text.to_string()
+    }
+}
+
+fn approval_diff(backend: &Backend, diff: Option<String>) -> Option<String> {
+    diff.map(|text| redact_text(backend, &text))
+}
+
 fn preview_file_diff(workspace_root: &Path, request: &ApprovalRequest) -> Option<String> {
     if request.tool != "write" && request.tool != "edit" {
         return None;
@@ -122,21 +142,7 @@ fn preview_file_diff(workspace_root: &Path, request: &ApprovalRequest) -> Option
     if Path::new(relative).is_absolute() {
         return None;
     }
-    let root = workspace_root.canonicalize().ok()?;
-    let candidate = root.join(relative);
-    let mut ancestor = candidate.as_path();
-    let canonical_ancestor = loop {
-        match ancestor.canonicalize() {
-            Ok(path) => break path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                ancestor = ancestor.parent()?;
-            }
-            Err(_) => return None,
-        }
-    };
-    if !canonical_ancestor.starts_with(&root) {
-        return None;
-    }
+    let candidate = skills::paths::confined_path(workspace_root, Path::new(relative), true).ok()?;
     let before = match std::fs::read_to_string(&candidate) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -166,10 +172,13 @@ impl Approver for FrontendApprover {
     async fn approve(&self, request: &ApprovalRequest) -> ApprovalDecision {
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
+        let prompt_args = approval_args(&self.backend, &request.args);
         {
             let mut pending = self.backend.pending.lock().unwrap();
             pending.approvals.insert(id.clone(), tx);
-            pending.active_approval = Some((id.clone(), request.clone()));
+            let mut prompt_request = request.clone();
+            prompt_request.args = prompt_args.clone();
+            pending.active_approval = Some((id.clone(), prompt_request));
         }
         let workspace_root = {
             let active = self.backend.active.lock().unwrap();
@@ -182,13 +191,16 @@ impl Approver for FrontendApprover {
                     .map(|entry| entry.path.clone())
             })
         };
-        let diff = workspace_root
-            .as_deref()
-            .and_then(|root| preview_file_diff(root, request));
+        let diff = approval_diff(
+            &self.backend,
+            workspace_root
+                .as_deref()
+                .and_then(|root| preview_file_diff(root, request)),
+        );
         let _ = self.channel.send(ApprovalPrompt {
             id,
             tool: request.tool.clone(),
-            args: request.args.clone(),
+            args: prompt_args.clone(),
             side_effects: format!("{:?}", request.side_effects),
             diff,
         });
@@ -224,16 +236,25 @@ impl AskUserHandler for FrontendAskUser {
     async fn ask(&self, question: &AskUserQuestion) -> Option<String> {
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
+        let prompt_question = AskUserQuestion {
+            question: redact_text(&self.backend, &question.question),
+            kind: question.kind,
+            options: question
+                .options
+                .iter()
+                .map(|option| redact_text(&self.backend, option))
+                .collect(),
+        };
         {
             let mut pending = self.backend.pending.lock().unwrap();
             pending.ask_user.insert(id.clone(), tx);
-            pending.active_ask = Some((id.clone(), question.clone()));
+            pending.active_ask = Some((id.clone(), prompt_question.clone()));
         }
         let _ = self.channel.send(AskUserPrompt {
             id,
-            question: question.question.clone(),
-            kind: format!("{:?}", question.kind),
-            options: question.options.clone(),
+            question: prompt_question.question,
+            kind: format!("{:?}", prompt_question.kind),
+            options: prompt_question.options,
         });
         rx.await.ok().flatten()
     }
@@ -268,12 +289,13 @@ pub async fn attempt_compaction(
     history: &[Message],
     provider_id: &str,
     model: &str,
+    system_prompt: &str,
     force: bool,
 ) -> CompactionOutcome {
     let config = backend.config.lock().unwrap().clone();
     let settings = &config.compaction;
     let tokenizer = harness_core::TokenizerKind::from_setting(&config.general.tokenizer, model);
-    if !settings.enabled {
+    if !settings.enabled && !force {
         return CompactionOutcome::NotNeeded { reason: "disabled" };
     }
     let keep = usize::from(settings.keep_last_turns).max(1);
@@ -290,7 +312,9 @@ pub async fn attempt_compaction(
     if !force {
         let window = effective_context_window(backend, provider_id, model);
         let threshold = window * usize::from(settings.trigger_percent) / 100;
-        if harness_core::estimate_tokens_with(history, tokenizer) < threshold {
+        if harness_core::prompt::estimate_tokens_with_system(system_prompt, history, tokenizer)
+            < threshold
+        {
             return CompactionOutcome::NotNeeded {
                 reason: "below threshold",
             };
@@ -301,7 +325,12 @@ pub async fn attempt_compaction(
     } else {
         match (&settings.compaction_provider_id, &settings.compaction_model) {
             (Some(p), Some(m)) => (p.clone(), m.clone()),
-            _ => (provider_id.to_string(), model.to_string()),
+            _ => {
+                return CompactionOutcome::Failed {
+                    error: "dedicated compaction provider and model must both be configured"
+                        .to_string(),
+                };
+            }
         }
     };
     let Some(client) = build_provider(backend, &compact_provider_id) else {
@@ -310,7 +339,8 @@ pub async fn attempt_compaction(
         };
     };
     let started = std::time::Instant::now();
-    let tokens_before = harness_core::estimate_tokens_with(history, tokenizer);
+    let tokens_before =
+        harness_core::prompt::estimate_tokens_with_system(system_prompt, history, tokenizer);
     let turn_count = plan
         .archive
         .iter()
@@ -334,6 +364,7 @@ pub async fn attempt_compaction(
     );
     request.tools = Vec::new();
     request.thinking = provider::ThinkingLevel::Off;
+    request.max_tokens = Some(settings.max_summary_tokens);
     let stream = match provider::ChatProvider::chat_stream(&client, request).await {
         Ok(stream) => stream,
         Err(err) => {
@@ -397,7 +428,8 @@ pub async fn attempt_compaction(
     new_history.push(compaction_message);
     let keep_len = plan.keep.len();
     new_history.extend(plan.keep);
-    let tokens_after = harness_core::estimate_tokens_with(&new_history, tokenizer);
+    let tokens_after =
+        harness_core::prompt::estimate_tokens_with_system(system_prompt, &new_history, tokenizer);
     let block_index = new_history.len() - keep_len - 1;
     if let Some(harness_core::Block::Compaction {
         tokens_after: slot, ..
@@ -425,6 +457,7 @@ pub struct CompactionHookImpl {
     provider_id: String,
     model: String,
     archive_sink: Arc<std::sync::Mutex<Vec<store::ArchiveBatch>>>,
+    system_prompt: String,
     in_flight: std::sync::atomic::AtomicBool,
 }
 
@@ -446,6 +479,7 @@ impl harness_core::hooks::CompactionHook for CompactionHookImpl {
             messages,
             &self.provider_id,
             &self.model,
+            &self.system_prompt,
             false,
         )
         .await;
@@ -672,6 +706,10 @@ pub fn effective_context_window(backend: &Backend, provider_id: &str, model: &st
     window
 }
 
+fn is_active_run(backend: &Backend, run_id: Uuid) -> bool {
+    backend.active.lock().unwrap().run_id == Some(run_id)
+}
+
 struct RunGuard {
     backend: Arc<Backend>,
     run_id: Uuid,
@@ -748,6 +786,9 @@ pub async fn run_turn_task(
 ) {
     let _guard = RunGuard::new(backend.clone(), run_id);
     let _run_permit = backend.run_lock.lock().await;
+    if token.is_cancelled() || !is_active_run(&backend, run_id) {
+        return;
+    }
     let Some(provider) = build_provider(&backend, &provider_id) else {
         let _ = channel.send(StreamEvent::Error {
             message: format!("provider {provider_id} not found"),
@@ -770,10 +811,14 @@ pub async fn run_turn_task(
     session.model = Some(model.clone());
     let mut history: Vec<Message> = session.messages.clone();
     let general = backend.config.lock().unwrap().general.clone();
+    // The setting is a token/window cap, while the prompt loader uses
+    // a byte budget. Use the crate's bounded default when uncapped and
+    // a chars-per-token estimate when a cap is explicitly configured.
+    let context_window = effective_context_window(&backend, &provider_id, &model);
     let context_budget = if general.context_size_cap == 0 {
-        usize::MAX
+        skills::DEFAULT_CONTEXT_BUDGET_BYTES
     } else {
-        usize::try_from(general.context_size_cap).unwrap_or(usize::MAX)
+        context_window.saturating_mul(4)
     };
     let file_cap = harness_core::prompt::DEFAULT_FILE_CAP_CHARS.min(context_budget);
     let sources = harness_core::prompt::load_prompt_sources_with_limits(
@@ -807,11 +852,26 @@ pub async fn run_turn_task(
             .build_registry_with_policies(&workspace_policies),
     );
 
+    let approval_state = {
+        let mut approvals = backend.session_approvals.lock().unwrap();
+        approvals
+            .entry((workspace_id, session_id))
+            .or_insert_with(|| Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())))
+            .clone()
+    };
+    let approver = harness_core::SessionApprover::with_shared_state(
+        AutoApproveApprover::new(backend.clone(), approval_channel.clone(), workspace_id),
+        approval_state,
+    );
+
     let archive_sink: Arc<std::sync::Mutex<Vec<store::ArchiveBatch>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut pending_text: VecDeque<harness_core::hooks::SteerMessage> = VecDeque::new();
     pending_text.push_back(harness_core::hooks::SteerMessage { text, attachments });
     while let Some(pending_message) = pending_text.pop_front() {
+        if token.is_cancelled() || !is_active_run(&backend, run_id) {
+            break;
+        }
         let user_text = pending_message.text;
         let attachments = pending_message.attachments;
         let mut hooks = Hooks::new();
@@ -838,6 +898,7 @@ pub async fn run_turn_task(
             provider_id: provider_id.clone(),
             model: model.clone(),
             archive_sink: archive_sink.clone(),
+            system_prompt: harness_core::build_system_prompt(&sources),
             in_flight: std::sync::atomic::AtomicBool::new(false),
         });
         let mut input = TurnInput::new(user_text, model.clone());
@@ -850,11 +911,7 @@ pub async fn run_turn_task(
         input.supports_reasoning = capabilities.supports_reasoning.unwrap_or(false);
         let outcome = harness_core::run_turn(
             &provider,
-            &harness_core::SessionApprover::new(AutoApproveApprover::new(
-                backend.clone(),
-                approval_channel.clone(),
-                workspace_id,
-            )),
+            &approver,
             &registry,
             hooks,
             &{
@@ -884,6 +941,9 @@ pub async fn run_turn_task(
         if let Ok(outcome) = outcome {
             session.record_turn(&outcome.stats);
         }
+        // The run lock is held for this entire task, so this is the
+        // only session writer at this point. A successor cannot load or
+        // save until this partial state has been persisted.
         if let Err(err) = backend.sessions.save(&session) {
             tracing::warn!("failed to persist session {session_id}: {err}");
             let _ = channel.send(StreamEvent::Error {
@@ -892,10 +952,13 @@ pub async fn run_turn_task(
         }
         // Queue-mode follow-ups run in order after the turn.
         let mut active = backend.active.lock().unwrap();
-        if active.run_id == Some(run_id) {
+        if active.run_id == Some(run_id) && !token.is_cancelled() {
             while let Some(queued) = active.queued.pop_front() {
                 pending_text.push_back(queued);
             }
+        } else {
+            pending_text.clear();
+            break;
         }
     }
 }

@@ -54,6 +54,7 @@ impl Tool for LoadSkillTool {
     fn args_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": { "name": { "type": "string" } },
             "required": ["name"]
         })

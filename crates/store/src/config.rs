@@ -55,7 +55,7 @@ pub struct GeneralSettings {
     /// Checkpoint retention count (ADR 0010); 0 uses the default.
     #[serde(default)]
     pub checkpoint_retention: usize,
-    /// Tool-output truncation cap in bytes (0 = uncapped).
+    /// Tool-output truncation cap in bytes (0 = built-in default).
     #[serde(default = "default_output_truncation_cap")]
     pub output_truncation_cap: usize,
     /// Run secret detection on outputs (redaction, Phase 8).
@@ -282,7 +282,7 @@ fn restrict_sensitive_config_permissions(
     let sensitive = config
         .providers
         .iter()
-        .any(|provider| provider.api_key_fallback.is_some())
+        .any(|provider| provider.api_key_fallback.is_some() || !provider.headers.is_empty())
         || !config.mcp.is_empty();
     if !sensitive {
         return Ok(());
@@ -587,6 +587,28 @@ mod tests {
             load_config(&root.path().join("config.toml")).unwrap(),
             AppConfig::default()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provider_headers_make_config_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let mut config = AppConfig::default();
+        config.providers.push(ProviderConfig {
+            id: "p1".into(),
+            name: "P1".into(),
+            base_url: None,
+            default_model: None,
+            headers: BTreeMap::from([("Authorization".into(), "Bearer secret".into())]),
+            thinking_style: None,
+            api_key_fallback: None,
+        });
+        save_config(&path, &config).unwrap();
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[cfg(unix)]

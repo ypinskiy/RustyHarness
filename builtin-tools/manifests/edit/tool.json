@@ -6,6 +6,7 @@
   "executable": "./edit",
   "args_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
       "path": {
         "type": "string"
@@ -25,5 +26,6 @@
   },
   "side_effects": "mutating",
   "timeout_seconds": 30,
-  "builtin": true
+  "builtin": true,
+  "harness_file_bypass": true
 }

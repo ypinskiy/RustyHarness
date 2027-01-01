@@ -146,6 +146,11 @@ pub fn capture_with_retention(
     turn: usize,
     retention: usize,
 ) -> Result<Checkpoint> {
+    let retention = if retention == 0 {
+        MAX_CHECKPOINTS
+    } else {
+        retention
+    };
     let captured_at = Utc::now();
     let id = format!("{turn:04}-{}", captured_at.format("%Y%m%d%H%M%S%3f"));
     let dir = checkpoints_root.join(session_id).join(&id);
@@ -176,8 +181,7 @@ pub fn capture_with_retention(
 }
 
 fn capture_git(workspace: &Path, dir: &Path) -> Result<CheckpointKind> {
-    let repo = git2::Repository::discover(workspace)
-        .map_err(|_| GitError::NotARepository(workspace.display().to_string()))?;
+    let repo = crate::Git2Repo::open(workspace)?;
     // Patch vs HEAD, kept for audit.
     let mut diff_opts = git2::DiffOptions::new();
     diff_opts.context_lines(3);
@@ -590,7 +594,7 @@ mod tests {
         write(&ws, "a.txt", "x\n");
         let checkpoints = root.path().join("checkpoints");
         for turn in 1..=7 {
-            capture(&ws, &checkpoints, "sess", turn).unwrap();
+            capture_with_retention(&ws, &checkpoints, "sess", turn, 0).unwrap();
         }
         let count = fs::read_dir(checkpoints.join("sess")).unwrap().count();
         assert_eq!(count, MAX_CHECKPOINTS);

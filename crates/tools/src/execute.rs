@@ -149,6 +149,10 @@ impl Tool for SubprocessTool {
         &self.manifest.version
     }
 
+    fn allows_harness_file_bypass(&self) -> bool {
+        self.manifest.harness_file_bypass
+    }
+
     fn validate_args(&self, args: &Value) -> std::result::Result<(), String> {
         let validator = jsonschema::validator_for(&self.manifest.args_schema)
             .map_err(|e| format!("invalid args_schema: {e}"))?;
@@ -182,14 +186,22 @@ impl Tool for SubprocessTool {
         let serialized_args = serde_json::to_string(&args)
             .map_err(|e| ToolError::message(format!("serializing tool args: {e}")))?;
         command.kill_on_drop(true);
+        crate::process::configure_tokio(&mut command);
+        let mut process_tree = crate::process::ProcessTreeGuard::new();
         let mut child = command.spawn().map_err(|source| ToolError::Spawn {
             name: name.clone(),
             source,
         })?;
+        let process_id = child.id();
+        process_tree.assign(process_id);
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
             if let Err(source) = stdin.write_all(serialized_args.as_bytes()).await {
-                let _ = child.kill().await;
+                drop(stdin);
+                let running = child.id().is_some();
+                process_tree
+                    .kill_tokio(&mut child, process_id, running)
+                    .await;
                 return Err(ToolError::io("writing tool arguments", source));
             }
             drop(stdin);
@@ -226,13 +238,19 @@ impl Tool for SubprocessTool {
         let (status, stdout_bytes, stderr_bytes) = if let Ok(result) = captured {
             result?
         } else {
-            let _ = child.kill().await;
             if let Some(handle) = stdout_abort {
                 handle.abort();
             }
             if let Some(handle) = stderr_abort {
                 handle.abort();
             }
+            drop(child.stdin.take());
+            drop(child.stdout.take());
+            drop(child.stderr.take());
+            let running = child.id().is_some();
+            process_tree
+                .kill_tokio(&mut child, process_id, running)
+                .await;
             return Err(ToolError::Timeout {
                 name,
                 timeout_seconds: self.manifest.timeout_seconds,
@@ -293,6 +311,7 @@ mod tests {
             side_effects: SideEffects::ReadOnly,
             timeout_seconds: 10,
             builtin: false,
+            harness_file_bypass: false,
         }
     }
 

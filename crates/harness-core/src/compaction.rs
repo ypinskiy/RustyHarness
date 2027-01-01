@@ -154,6 +154,7 @@ pub struct CompactionPlan {
 /// block is excluded from the archive.
 #[must_use]
 pub fn plan_compaction(history: &[Message], keep_last_turns: usize) -> Option<CompactionPlan> {
+    let keep_last_turns = keep_last_turns.max(1);
     let mut start = 0usize;
     let mut previous_block = None;
     if history.first().is_some_and(|first| {
@@ -315,6 +316,24 @@ mod tests {
         assert_eq!(plan.archive.len(), 8);
         assert_eq!(plan.keep.len(), 4);
         assert!(plan.previous_block.is_none());
+    }
+
+    #[test]
+    fn zero_keep_is_clamped_to_one() {
+        let history = vec![
+            Message::user_text("one"),
+            Message::assistant_text("first"),
+            Message::user_text("two"),
+            Message::assistant_text("second"),
+        ];
+        let plan = plan_compaction(&history, 0).expect("zero must not panic");
+        assert_eq!(
+            plan.keep
+                .iter()
+                .filter(|message| message.role == crate::model::MessageRole::User)
+                .count(),
+            1
+        );
     }
 
     #[test]

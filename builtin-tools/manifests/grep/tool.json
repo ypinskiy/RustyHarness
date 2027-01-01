@@ -6,6 +6,7 @@
   "executable": "./grep",
   "args_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
       "pattern": {
         "type": "string"

@@ -362,6 +362,11 @@ fn delete_session_resources(
     session_id: Uuid,
 ) -> Result<(), String> {
     backend
+        .session_approvals
+        .lock()
+        .unwrap()
+        .remove(&(workspace_id, session_id));
+    backend
         .sessions
         .delete(workspace_id, session_id)
         .map_err(|e| e.to_string())?;
@@ -376,13 +381,18 @@ fn delete_session_resources(
 }
 
 #[tauri::command]
-pub fn delete_session(
+pub async fn delete_session(
     backend: State<'_, Arc<Backend>>,
     workspace_id: String,
     session_id: String,
 ) -> Result<(), String> {
     let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
     let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+    cancel_active_run_for(backend.inner().as_ref(), workspace_id, session_id);
+    let _permit = backend.run_lock.lock().await;
+    // A new send may have registered while we waited for the lock.
+    // Cancel it too if it targets the session being deleted.
+    cancel_active_run_for(backend.inner().as_ref(), workspace_id, session_id);
     delete_session_resources(backend.inner().as_ref(), workspace_id, session_id)
 }
 
@@ -520,8 +530,17 @@ pub fn send_message(
     Ok(())
 }
 
-#[tauri::command]
-pub fn cancel_run(backend: State<'_, Arc<Backend>>) {
+fn cancel_active_run_for(backend: &Backend, workspace_id: Uuid, session_id: Uuid) {
+    let targeted = {
+        let active = backend.active.lock().unwrap();
+        active.workspace_id == Some(workspace_id) && active.session_id == Some(session_id)
+    };
+    if targeted {
+        cancel_active_run(backend);
+    }
+}
+
+fn cancel_active_run(backend: &Backend) {
     let token = {
         let mut active = backend.active.lock().unwrap();
         let token = active.token.take();
@@ -538,6 +557,15 @@ pub fn cancel_run(backend: State<'_, Arc<Backend>>) {
     let mut pending = backend.pending.lock().unwrap();
     pending.clear_all();
     pending.run_id = None;
+}
+
+#[tauri::command]
+pub async fn cancel_run(backend: State<'_, Arc<Backend>>) -> Result<(), String> {
+    cancel_active_run(backend.inner().as_ref());
+    // Wait until the old task has persisted its final partial state and
+    // released the run lock before callers reload or delete the session.
+    let _permit = backend.run_lock.lock().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -853,6 +881,10 @@ pub async fn compact_now(
     if backend.active.lock().unwrap().token.is_some() {
         return Err("cannot compact while a run is active".to_string());
     }
+    let _permit = backend.run_lock.lock().await;
+    if backend.active.lock().unwrap().token.is_some() {
+        return Err("cannot compact while a run is active".to_string());
+    }
     let mut session = backend
         .sessions
         .load(workspace_id, session_id)
@@ -862,8 +894,18 @@ pub async fn compact_now(
         .clone()
         .ok_or("no provider selected for this session")?;
     let model = session.model.clone().ok_or("no model selected")?;
-    match crate::run::attempt_compaction(&backend, &session.messages, &provider_id, &model, true)
-        .await
+    let workspace = workspace_path(&backend, workspace_id)?;
+    let sources = harness_core::load_prompt_sources(&backend.global_dir, &workspace);
+    let system_prompt = harness_core::build_system_prompt(&sources);
+    match crate::run::attempt_compaction(
+        &backend,
+        &session.messages,
+        &provider_id,
+        &model,
+        &system_prompt,
+        true,
+    )
+    .await
     {
         crate::run::CompactionOutcome::Compacted {
             new_history,
@@ -964,13 +1006,16 @@ pub struct UndoView {
 /// Undo the last turn: restore the newest checkpoint and append
 /// an "Undid turn N" note to the transcript (ADR 0010).
 #[tauri::command]
-pub fn undo_last_turn(
+pub async fn undo_last_turn(
     backend: State<'_, Arc<Backend>>,
     workspace_id: String,
     session_id: String,
 ) -> Result<UndoView, String> {
     let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
     let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+    cancel_active_run_for(backend.inner().as_ref(), workspace_id, session_id);
+    let _permit = backend.run_lock.lock().await;
+    cancel_active_run_for(backend.inner().as_ref(), workspace_id, session_id);
     let workspace = workspace_path(&backend, workspace_id)?;
     let root = backend.global_dir.join("checkpoints");
     let report = git::restore_latest(&workspace, &root, &session_id.to_string())
@@ -1865,6 +1910,37 @@ mod tests {
             usage.total,
             usage.system + usage.skills + usage.history + usage.attachments
         );
+    }
+
+    #[test]
+    fn targeted_cancellation_leaves_other_runs_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::init_from_root(root.path().to_path_buf());
+        let workspace = Uuid::new_v4();
+        let session = Uuid::new_v4();
+        let other_workspace = Uuid::new_v4();
+        let other_session = Uuid::new_v4();
+        let other_token = CancellationToken::new();
+        {
+            let mut active = backend.active.lock().unwrap();
+            active.workspace_id = Some(other_workspace);
+            active.session_id = Some(other_session);
+            active.run_id = Some(Uuid::new_v4());
+            active.token = Some(other_token.clone());
+        }
+        cancel_active_run_for(&backend, workspace, session);
+        assert!(!other_token.is_cancelled());
+
+        let target_token = CancellationToken::new();
+        {
+            let mut active = backend.active.lock().unwrap();
+            active.workspace_id = Some(workspace);
+            active.session_id = Some(session);
+            active.run_id = Some(Uuid::new_v4());
+            active.token = Some(target_token.clone());
+        }
+        cancel_active_run_for(&backend, workspace, session);
+        assert!(target_token.is_cancelled());
     }
 
     #[test]

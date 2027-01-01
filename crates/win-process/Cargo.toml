@@ -1,0 +1,23 @@
+[package]
+name = "win-process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# This small crate is the only place in the workspace that calls Win32.
+# The public API is safe and handle-based; all other crates retain the
+# workspace's unsafe_code = "forbid" policy.
+[lints.rust]
+unsafe_code = "allow"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true }

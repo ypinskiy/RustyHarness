@@ -62,6 +62,13 @@ pub trait Tool: Send + Sync {
     fn side_effects(&self) -> SideEffects;
     fn version(&self) -> &str;
 
+    /// Whether this tool explicitly opts into the harness-owned
+    /// project-file approval bypass. The default is false; subprocess
+    /// tools only return true when their manifest declares it.
+    fn allows_harness_file_bypass(&self) -> bool {
+        false
+    }
+
     /// Validate call arguments before execution. The subprocess
     /// executor validates against the manifest's `args_schema`
     /// (PLAN §3.25); other implementations may accept anything.

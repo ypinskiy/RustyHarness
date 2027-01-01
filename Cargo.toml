@@ -10,6 +10,7 @@ members = [
     "crates/git",
     "crates/extensions",
     "crates/mcp",
+    "crates/win-process",
     "src-tauri",
     "builtin-tools",
 ]

@@ -28,12 +28,12 @@ hand; invalid values are clamped or ignored on load, never fatal.
 | **Default model** | none | Model id used as the initial model selection. |
 | **Default thinking** | none | Initial thinking level (`off`, `low`, `medium`, `high`, `max`) for new turns. |
 | **Auto-approve tools** | off | Mutating tool calls run without an approval prompt. Off = every mutating call asks first. |
-| **Context size cap** | 0 (uncapped) | Caps the context window used for compaction estimates and the context meter. `0` = no cap. |
+| **Context size cap** | 0 (uncapped) | Caps the context window used for compaction estimates and the context meter. `0` = no explicit cap; prompt loading uses the bounded built-in budget. A positive value is a token/window cap, converted to an estimated byte budget for prompt loading. |
 | **Thinking-card default** | Expanded | Whether thinking cards start expanded when a turn finishes. User toggles always win for the current view. |
 | **Steer default** | Queue | Composer behavior while a run is active: **Queue** (messages wait as cancellable chips) or **Steer** (injected at the next safe point). |
 | **Checkpoint retention** | 0 (= 5) | How many checkpoints per session to keep (ADR 0010). `0` uses the built-in default of 5. |
 | **Output truncation cap** | 0 (default) | Byte cap for tool output before truncation with an "N lines omitted" marker. `0` uses the built-in default (32 KiB). Applies immediately to loaded tools. |
-| **Secret detection (redact)** | on | Scans tool results for key/token patterns and redacts them (red border + badge). |
+| **Secret detection (redact)** | on | Scans tool results, structured details, tool arguments, approval payloads/diffs, and ask-user prompts for key/token patterns (including Bearer and quoted assignments) and redacts them (red border + badge). |
 | **Theme** | `default` | Theme file id from `<global-dir>/themes/` (see [Themes](#themes)). |
 | **Theme mode** | System | `System`, `Light`, or `Dark` — which palette of the selected theme to use. |
 | **Turn cap** | 25 | Maximum loop iterations (model requests) per turn before the turn stops. Minimum 1. |
@@ -52,7 +52,7 @@ Each provider has:
 | **Base URL** | OpenAI-compatible endpoint, e.g. `http://localhost:1234/v1`. Presets (OpenAI, OpenRouter, LM Studio, Ollama, vLLM, LocalAI) prefill this only — everything else is editable. |
 | **API key** | Entered once, shown masked thereafter. Stored in the OS keyring (ADR 0004). Leaving the field blank on edit keeps the existing key. |
 | **Thinking dialect** | Override for how thinking levels are sent (Ollama `think`, OpenAI `reasoning_effort`, OpenRouter nested `reasoning`, chat-template kwargs, …). Blank = infer from the base URL. |
-| **Custom headers** | Extra HTTP headers sent with every request. |
+| **Custom headers** | Extra HTTP headers sent with every request. Headers are treated as sensitive for config-file permission/ACL restriction. |
 | **Default model** | Model preselected when this provider is chosen. |
 
 Actions: **Fetch models** populates the model picker from
@@ -82,6 +82,10 @@ Settings → **Tools** — the loaded set from `<global-dir>/tools/`
 - **Open tools folder** opens the folder in the file manager.
 - Adding, editing, or removing tool folders requires a **restart**
   (discovery is launch-only).
+- Built-in argument schemas use `additionalProperties: false`. The
+  optional `harness_file_bypass` manifest flag is required for the
+  harness-owned TODO/SCRATCH/PROJECT approval exemption; it is never
+  granted to `shell` or other tools by default.
 
 ## Skills
 
@@ -112,7 +116,9 @@ shown after saving.
 Context-window resolution: probed `ModelInfo.context_window` →
 the General context-size cap → conservative default 32768.
 Estimates use the provider's last `usage` when available, else
-`chars / 4` over the serialized history, labelled "(est.)".
+`chars / 4` over the system prompt plus serialized history, labelled
+"(est.)". Manual **Compact now** also works when automatic compaction
+is disabled.
 
 ## MCP servers
 

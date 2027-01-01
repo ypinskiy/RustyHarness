@@ -48,7 +48,13 @@ pub struct TurnRecord {
     pub mutations: usize,
     #[serde(default)]
     pub verified: bool,
+    #[serde(default = "default_verification_enabled")]
+    pub verification_enabled: bool,
     pub started_at: DateTime<Utc>,
+}
+
+fn default_verification_enabled() -> bool {
+    true
 }
 
 impl TurnRecord {
@@ -66,6 +72,7 @@ impl TurnRecord {
             tool_calls: stats.tool_calls,
             mutations: stats.mutations,
             verified: stats.verified,
+            verification_enabled: stats.verification_enabled,
             started_at,
         }
     }
@@ -607,6 +614,7 @@ mod tests {
             tool_calls: 1,
             mutations: 0,
             verified: true,
+            verification_enabled: true,
         };
         session.record_turn(&stats);
         assert_eq!(session.stats.prompt_tokens, 100);
@@ -723,6 +731,7 @@ mod tests {
             tool_calls: 1,
             mutations: 1,
             verified: true,
+            verification_enabled: true,
             started_at,
         };
         session.turns = vec![

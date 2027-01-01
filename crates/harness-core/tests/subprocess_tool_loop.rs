@@ -99,6 +99,7 @@ fn install_tool(
         side_effects: tools::SideEffects::Mutating,
         timeout_seconds: 10,
         builtin: false,
+        harness_file_bypass: false,
     };
     std::fs::write(
         folder.join("tool.json"),

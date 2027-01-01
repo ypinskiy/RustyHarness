@@ -38,6 +38,7 @@ fn ask_user_definition() -> ToolDefinition {
         description: "Ask the user a question and pause until they answer. Use when ambiguity would change the outcome; do not use for trivia you can resolve by reading files.".to_string(),
         parameters: json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "question": { "type": "string" },
                 "kind": { "type": "string", "enum": ["freeform", "multiple_choice"] },
@@ -146,6 +147,8 @@ pub struct TurnStats {
     /// Whether a verification tool confirmed the turn's work
     /// (§3.19); false when the gate is disabled or unmet.
     pub verified: bool,
+    /// Whether the verification gate was enabled for this turn.
+    pub verification_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +215,23 @@ fn parse_args(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!({ "_raw": raw }))
 }
 
+/// Parse arguments for execution. Display-only fallback values must
+/// never be passed to a tool: malformed JSON is a protocol error.
+fn parse_call_args(raw: &str) -> std::result::Result<Value, String> {
+    serde_json::from_str(raw).map_err(|error| format!("invalid JSON arguments: {error}"))
+}
+
+fn args_for_display(raw: &str, secret_detection: bool) -> (Value, bool) {
+    let args = parse_args(raw);
+    let redacted = if secret_detection {
+        crate::secrets::redact_json_secrets(&args)
+    } else {
+        args.clone()
+    };
+    let changed = redacted != args;
+    (redacted, changed)
+}
+
 fn report_protocol_error(history: &mut Vec<Message>, hooks: &LoopHooks, error: &str) {
     let message = format!("Tool call protocol error: {error}");
     history.push(Message::new(
@@ -269,6 +289,7 @@ fn open_tool_call(
     version: Option<String>,
     reuse_streamed: bool,
     reporter: &dyn crate::hooks::StreamReporter,
+    secret_detection: bool,
 ) -> usize {
     // A streamed response may contain text/thinking before its tool
     // calls. Reuse only that response's assistant message, never an
@@ -287,13 +308,14 @@ fn open_tool_call(
         history.len() - 1
     };
     let started_at = Utc::now();
+    let (args, args_redacted) = args_for_display(&call.arguments, secret_detection);
     history[idx].blocks.push(Block::ToolCall {
         id: call.id.clone(),
         tool: call.name.clone(),
         tool_version: version.clone(),
-        args: parse_args(&call.arguments),
+        args,
         status: ToolCallStatus::Pending,
-        redacted: false,
+        redacted: args_redacted,
         result: None,
         collapsed: false,
         started_at: Some(started_at),
@@ -304,7 +326,7 @@ fn open_tool_call(
         message_id: history[idx].id.clone(),
         id: call.id.clone(),
         tool: call.name.clone(),
-        args: parse_args(&call.arguments),
+        args: args_for_display(&call.arguments, secret_detection).0,
         tool_version: version,
         started_at,
     });
@@ -343,7 +365,7 @@ fn complete_tool_call(
             {
                 *s = status;
                 *result = Some(content.clone());
-                *r = redacted;
+                *r = *r || redacted;
                 *sa = Some(started_at);
                 *f = Some(finished_at);
                 *d = Some(duration_ms);
@@ -396,6 +418,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
     let history_before = history.len();
     let mut stats = TurnStats {
         model: input.model.clone(),
+        verification_enabled: !config.verification_tool_names.is_empty(),
         ..TurnStats::default()
     };
     let mut idle_ms: u64 = 0;
@@ -439,7 +462,8 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         }
         iterations += 1;
 
-        let estimated = crate::prompt::estimate_tokens_with(history, input.tokenizer);
+        let estimated =
+            crate::prompt::estimate_tokens_with_system(&system_prompt, history, input.tokenizer);
         let compaction = tokio::select! {
             action = hooks.compaction.before_request(history, estimated) => Some(action),
             () = token.cancelled() => None,
@@ -640,7 +664,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             if mutated_any && !verified && !config.verification_tool_names.is_empty() && !gate_fired
             {
                 gate_fired = true;
-                history.push(Message::user_text(VERIFICATION_FOLLOWUP));
+                history.push(Message::internal_user_text(VERIFICATION_FOLLOWUP));
                 continue;
             }
             break;
@@ -660,16 +684,40 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             let call = calls[index].clone();
 
             if call.name == crate::todo::TODO_TOOL {
-                let args = parse_args(&call.arguments);
                 let msg_idx = open_tool_call(
                     history,
                     &call,
                     Some("harness".to_string()),
                     reuse_streamed_assistant,
                     &*hooks.reporter,
+                    config.secret_detection,
                 );
                 let started_at = Utc::now();
                 let started = Instant::now();
+                let args = match parse_call_args(&call.arguments) {
+                    Ok(args) => args,
+                    Err(error) => {
+                        let output = ToolOutput::error(format!(
+                            "Invalid arguments for {}: {error}",
+                            call.name
+                        ));
+                        complete_tool_call(
+                            history,
+                            msg_idx,
+                            &call.id,
+                            ToolCallStatus::Failed,
+                            &output,
+                            config.secret_detection,
+                            started_at,
+                            started,
+                            &*hooks.reporter,
+                        );
+                        record_tool_result(history, &call, &output, config.secret_detection);
+                        stats.tool_calls += 1;
+                        index += 1;
+                        continue;
+                    }
+                };
                 let output = crate::todo::execute_todo(&args, &todo_items);
                 if !output.is_error
                     && let Some(updated) = crate::todo::todos_from_details(output.details.as_ref())
@@ -699,16 +747,40 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             }
 
             if call.name == ASK_USER_TOOL {
-                let args = parse_args(&call.arguments);
                 let msg_idx = open_tool_call(
                     history,
                     &call,
                     Some("harness".to_string()),
                     reuse_streamed_assistant,
                     &*hooks.reporter,
+                    config.secret_detection,
                 );
                 let started_at = Utc::now();
                 let started = Instant::now();
+                let args = match parse_call_args(&call.arguments) {
+                    Ok(args) => args,
+                    Err(error) => {
+                        let output = ToolOutput::error(format!(
+                            "Invalid arguments for {}: {error}",
+                            call.name
+                        ));
+                        complete_tool_call(
+                            history,
+                            msg_idx,
+                            &call.id,
+                            ToolCallStatus::Failed,
+                            &output,
+                            config.secret_detection,
+                            started_at,
+                            started,
+                            &*hooks.reporter,
+                        );
+                        record_tool_result(history, &call, &output, config.secret_detection);
+                        stats.tool_calls += 1;
+                        index += 1;
+                        continue;
+                    }
+                };
                 let output = if let Err(error) = validate_ask_user_args(&args) {
                     ToolOutput::error(format!("Invalid arguments for ask_user: {error}"))
                 } else {
@@ -743,12 +815,29 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             }
 
             let Some(tool) = registry.get(&call.name) else {
-                record_tool_result(
+                let msg_idx = open_tool_call(
                     history,
                     &call,
-                    &ToolOutput::error(format!("Unknown tool: {}", call.name)),
+                    None,
+                    reuse_streamed_assistant,
+                    &*hooks.reporter,
                     config.secret_detection,
                 );
+                let started_at = Utc::now();
+                let started = Instant::now();
+                let output = ToolOutput::error(format!("Unknown tool: {}", call.name));
+                complete_tool_call(
+                    history,
+                    msg_idx,
+                    &call.id,
+                    ToolCallStatus::Failed,
+                    &output,
+                    config.secret_detection,
+                    started_at,
+                    started,
+                    &*hooks.reporter,
+                );
+                record_tool_result(history, &call, &output, config.secret_detection);
                 stats.tool_calls += 1;
                 index += 1;
                 continue;
@@ -772,17 +861,20 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                     Some(tool.version().to_string()),
                     reuse_streamed_assistant,
                     &*hooks.reporter,
+                    config.secret_detection,
                 );
                 // Open blocks for the rest of the batch.
                 for extra in &batch[1..] {
                     let v = registry.get(&extra.name).map(|t| t.version().to_string());
+                    let (args, redacted) =
+                        args_for_display(&extra.arguments, config.secret_detection);
                     history[msg_idx].blocks.push(Block::ToolCall {
                         id: extra.id.clone(),
                         tool: extra.name.clone(),
                         tool_version: v,
-                        args: parse_args(&extra.arguments),
+                        args,
                         status: ToolCallStatus::Pending,
-                        redacted: false,
+                        redacted,
                         result: None,
                         collapsed: false,
                         started_at: None,
@@ -794,10 +886,21 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 let started = Instant::now();
                 let executed = futures_util::stream::iter(batch.into_iter().map(|c| {
                     let tool = registry.get(&c.name).unwrap().clone();
-                    let args = parse_args(&c.arguments);
                     let token = token.clone();
                     let workspace_root = workspace_root.to_path_buf();
                     async move {
+                        let args = match parse_call_args(&c.arguments) {
+                            Ok(args) => args,
+                            Err(error) => {
+                                return (
+                                    c.clone(),
+                                    ToolOutput::error(format!(
+                                        "Invalid arguments for {}: {error}",
+                                        c.name
+                                    )),
+                                );
+                            }
+                        };
                         if let Err(err) = tool.validate_args(&args) {
                             return (
                                 c.clone(),
@@ -852,16 +955,38 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             }
 
             // Mutating: validate and approve before taking a checkpoint.
-            let args = parse_args(&call.arguments);
             let msg_idx = open_tool_call(
                 history,
                 &call,
                 Some(tool.version().to_string()),
                 reuse_streamed_assistant,
                 &*hooks.reporter,
+                config.secret_detection,
             );
             let started_at = Utc::now();
             let started = Instant::now();
+            let args = match parse_call_args(&call.arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    let output =
+                        ToolOutput::error(format!("Invalid arguments for {}: {error}", call.name));
+                    complete_tool_call(
+                        history,
+                        msg_idx,
+                        &call.id,
+                        ToolCallStatus::Failed,
+                        &output,
+                        config.secret_detection,
+                        started_at,
+                        started,
+                        &*hooks.reporter,
+                    );
+                    record_tool_result(history, &call, &output, config.secret_detection);
+                    stats.tool_calls += 1;
+                    index += 1;
+                    continue;
+                }
+            };
             if let Err(err) = tool.validate_args(&args) {
                 let output =
                     ToolOutput::error(format!("Invalid arguments for {}: {err}", call.name));
@@ -881,10 +1006,13 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 index += 1;
                 continue;
             }
-            // Harness-owned files (.rustyharness/TODO.md, SCRATCH.md,
-            // PROJECT.md) bypass approval (ADR 0012); everything
-            // else goes through the approver.
-            let decision = if skills::is_harness_file(workspace_root, &args) {
+            // Only tools that explicitly declare the manifest
+            // capability may bypass approval for harness-owned files.
+            // In particular, a shell call with an extra `path` argument
+            // must never inherit write/edit's approval exemption.
+            let decision = if tool.allows_harness_file_bypass()
+                && skills::is_harness_file(workspace_root, &args)
+            {
                 ApprovalDecision::Once
             } else {
                 // Approval waits count as idle, not active (§3.23).
@@ -1007,7 +1135,8 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         // No provider usage this turn: fall back to a labelled
         // estimate over the messages this turn produced (§3.24).
         stats.estimated = true;
-        stats.prompt_tokens = u32::try_from(crate::prompt::estimate_tokens_with(
+        stats.prompt_tokens = u32::try_from(crate::prompt::estimate_tokens_with_system(
+            &system_prompt,
             &history[history_before..],
             input.tokenizer,
         ))
@@ -1134,6 +1263,7 @@ mod tests {
             Some("1".to_string()),
             true,
             &reporter,
+            true,
         );
         assert_eq!(index, 0);
         assert_eq!(history.len(), 1);
@@ -1153,10 +1283,30 @@ mod tests {
             Some("1".to_string()),
             false,
             &reporter,
+            true,
         );
         assert_eq!(index, 1);
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn tool_arguments_are_redacted_before_persistence() {
+        let mut history = Vec::new();
+        let reporter = NoOpReporter;
+        let mut secret_call = call();
+        secret_call.arguments = r#"{"command":"echo password = \"my secret value\""}"#.to_string();
+        open_tool_call(
+            &mut history,
+            &secret_call,
+            Some("1".to_string()),
+            false,
+            &reporter,
+            true,
+        );
+        let serialized = serde_json::to_string(&history).unwrap();
+        assert!(!serialized.contains("my secret value"));
+        assert!(serialized.contains(crate::secrets::REDACTION));
     }
 
     #[test]
@@ -1169,6 +1319,7 @@ mod tests {
             Some("1".to_string()),
             false,
             &reporter,
+            true,
         );
         let mut output = ToolOutput::ok("sk-abc123def456ghi789");
         output.details = Some(json!({"todos": [{"content": "sk-abc123def456ghi789"}]}));

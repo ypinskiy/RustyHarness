@@ -7,7 +7,7 @@
 //! Phase 0's PLAN §3.20 and confirmed here. The backend only
 //! needs the decision; rendering is Phase 6/7.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tools::SideEffects;
@@ -59,15 +59,28 @@ impl Approver for DenyAllApprover {
 /// rest to an inner approver (the UI-backed one in Phase 6).
 pub struct SessionApprover<A: Approver> {
     inner: A,
-    session_approved: Mutex<std::collections::HashSet<String>>,
+    session_approved: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl<A: Approver> SessionApprover<A> {
     #[must_use]
     pub fn new(inner: A) -> Self {
+        Self::with_shared_state(
+            inner,
+            Arc::new(Mutex::new(std::collections::HashSet::new())),
+        )
+    }
+
+    /// Build an approver backed by state shared by all runs of one
+    /// session. The inner UI approver remains run-scoped.
+    #[must_use]
+    pub fn with_shared_state(
+        inner: A,
+        session_approved: Arc<Mutex<std::collections::HashSet<String>>>,
+    ) -> Self {
         Self {
             inner,
-            session_approved: Mutex::new(std::collections::HashSet::new()),
+            session_approved,
         }
     }
 
@@ -120,6 +133,27 @@ mod tests {
         assert!(approver.is_session_approved("write"));
         // Second ask short-circuits without consulting the inner.
         assert_eq!(approver.approve(&request).await, ApprovalDecision::Once);
+    }
+
+    #[tokio::test]
+    async fn shared_session_state_survives_new_run_approvers() {
+        struct AlwaysSession;
+        #[async_trait::async_trait]
+        impl Approver for AlwaysSession {
+            async fn approve(&self, _r: &ApprovalRequest) -> ApprovalDecision {
+                ApprovalDecision::Session
+            }
+        }
+        let state = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let request = ApprovalRequest {
+            tool: "write".into(),
+            args: serde_json::json!({}),
+            side_effects: SideEffects::Mutating,
+        };
+        let first = SessionApprover::with_shared_state(AlwaysSession, Arc::clone(&state));
+        assert_eq!(first.approve(&request).await, ApprovalDecision::Session);
+        let second = SessionApprover::with_shared_state(DenyAllApprover, state);
+        assert_eq!(second.approve(&request).await, ApprovalDecision::Once);
     }
 
     #[tokio::test]

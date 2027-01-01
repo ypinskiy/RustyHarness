@@ -175,11 +175,16 @@ pub async fn run(
         }
     }
     cmd.kill_on_drop(true);
+    tools::process::configure_tokio(&mut cmd);
+    let mut process_tree = tools::process::ProcessTreeGuard::new();
     let mut child = cmd
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|source| GitError::Operation(format!("spawning {}: {source}", command.program)))?;
+    let process_id = child.id();
+    process_tree.assign(process_id);
     let max_bytes = tools::TruncationConfig::default().max_bytes;
     let stdout_task = child
         .stdout
@@ -214,13 +219,18 @@ pub async fn run(
         let (status, stdout, stderr) = result?;
         (Some(status), stdout, stderr, false)
     } else {
-        let _ = child.kill().await;
         if let Some(handle) = stdout_abort {
             handle.abort();
         }
         if let Some(handle) = stderr_abort {
             handle.abort();
         }
+        drop(child.stdout.take());
+        drop(child.stderr.take());
+        let running = child.id().is_some();
+        process_tree
+            .kill_tokio(&mut child, process_id, running)
+            .await;
         (None, Vec::new(), Vec::new(), true)
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

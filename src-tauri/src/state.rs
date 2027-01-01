@@ -2,7 +2,11 @@
 //! workspace registry, session store, loaded tools, the
 //! active run, and pending approval/`ask_user` requests.
 
-use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use harness_core::{ApprovalDecision, CancellationToken, hooks::AskUserQuestion};
 use serde::Serialize;
@@ -12,6 +16,10 @@ use uuid::Uuid;
 use crate::tools::ToolState;
 
 pub type PendingId = String;
+pub type SessionApprovalMap = std::collections::HashMap<
+    (Uuid, Uuid),
+    Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+>;
 
 /// Serializable view of a workspace (sidebar).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,6 +128,8 @@ pub struct Backend {
     /// Serializes agent runs so an old task cannot save over a newer run.
     pub run_lock: tokio::sync::Mutex<()>,
     pub pending: Mutex<PendingRequests>,
+    /// Session-scoped tool approvals shared by all runs of a session.
+    pub session_approvals: Mutex<SessionApprovalMap>,
     /// model id -> context window, from probe / metadata.
     pub context_windows: Mutex<std::collections::HashMap<String, usize>>,
     /// model id -> last probed capabilities. Overrides are applied when
@@ -160,6 +170,7 @@ impl Backend {
             active: Mutex::new(ActiveRun::default()),
             run_lock: tokio::sync::Mutex::new(()),
             pending: Mutex::new(PendingRequests::default()),
+            session_approvals: Mutex::new(std::collections::HashMap::new()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
             model_capabilities: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),
@@ -187,6 +198,7 @@ impl Backend {
             active: Mutex::new(ActiveRun::default()),
             run_lock: tokio::sync::Mutex::new(()),
             pending: Mutex::new(PendingRequests::default()),
+            session_approvals: Mutex::new(std::collections::HashMap::new()),
             context_windows: Mutex::new(std::collections::HashMap::new()),
             model_capabilities: Mutex::new(std::collections::HashMap::new()),
             watcher: Mutex::new(None),

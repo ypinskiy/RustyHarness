@@ -6,6 +6,7 @@
   "executable": "./read",
   "args_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
       "path": {
         "type": "string"

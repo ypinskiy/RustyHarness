@@ -1,7 +1,7 @@
 //! `edit` — exact-match replacement; errors when the pattern is
 //! missing or not unique.
 
-use builtin_tools::{confine, run, workspace_root};
+use builtin_tools::{confine, read_text_file, run, workspace_root};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -15,8 +15,8 @@ fn main() {
     run::<Args, _>(|args| {
         let workspace = workspace_root();
         let full = confine(&workspace, &args.path)?;
-        let mut content = std::fs::read_to_string(&full)
-            .map_err(|e| format!("cannot read {}: {e}", args.path))?;
+        let mut content =
+            read_text_file(&full).map_err(|e| format!("cannot read {}: {e}", args.path))?;
         let occurrences = content.matches(&args.old_text).count();
         match occurrences {
             0 => Err(format!("pattern not found in {}", args.path)),

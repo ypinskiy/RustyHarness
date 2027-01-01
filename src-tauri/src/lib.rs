@@ -44,29 +44,23 @@ pub fn run() {
             let global_dir = backend.global_dir.clone();
             let resource_dir = app.path().resource_dir().ok();
             let config_text = std::fs::read_to_string(global_dir.join("config.toml")).ok();
-            let backend_for_tools = backend.clone();
-            tauri::async_runtime::spawn(async move {
-                let mut loaded = crate::tools::load(
-                    &global_dir,
-                    resource_dir.as_deref(),
-                    config_text.as_deref(),
-                )
-                .await;
-                loaded.truncation = crate::tools::truncation_config_from_cap(
-                    backend_for_tools
-                        .config
-                        .lock()
-                        .unwrap()
-                        .general
-                        .output_truncation_cap,
-                );
-                backend_for_tools
-                    .mcp_health
-                    .lock()
-                    .unwrap()
-                    .clone_from(&loaded.mcp_health);
-                *backend_for_tools.tools.lock().unwrap() = loaded;
-            });
+            // Setup is synchronous, but tool discovery and MCP
+            // initialization are async. Finish them before managing the
+            // backend so no IPC command can observe an empty registry.
+            let mut loaded = tauri::async_runtime::block_on(crate::tools::load(
+                &global_dir,
+                resource_dir.as_deref(),
+                config_text.as_deref(),
+            ));
+            loaded.truncation = crate::tools::truncation_config_from_cap(
+                backend.config.lock().unwrap().general.output_truncation_cap,
+            );
+            backend
+                .mcp_health
+                .lock()
+                .unwrap()
+                .clone_from(&loaded.mcp_health);
+            *backend.tools.lock().unwrap() = loaded;
             if let Some(last) = backend.workspaces.lock().unwrap().last_opened().cloned() {
                 backend.restart_watcher(app.handle(), &last.path);
             }

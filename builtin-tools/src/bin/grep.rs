@@ -1,6 +1,6 @@
 //! `grep` — recursive regex search, capped results.
 
-use builtin_tools::{confine, run, workspace_root};
+use builtin_tools::{MAX_TEXT_FILE_BYTES, confine, run, workspace_root};
 
 use serde::Deserialize;
 
@@ -112,6 +112,12 @@ fn search_file(
 
     max: usize,
 ) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() > MAX_TEXT_FILE_BYTES {
+        return;
+    }
     let Ok(bytes) = std::fs::read(path) else {
         return;
     };

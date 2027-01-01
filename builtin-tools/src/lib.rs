@@ -15,6 +15,26 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+/// Maximum text file size read into memory by built-in file tools.
+pub const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Read a UTF-8 text file without allowing an unbounded allocation.
+///
+/// # Errors
+///
+/// Returns an I/O error when the file cannot be read, is not UTF-8, or
+/// exceeds [`MAX_TEXT_FILE_BYTES`].
+pub fn read_text_file(path: &Path) -> std::io::Result<String> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.len() > MAX_TEXT_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file exceeds the {MAX_TEXT_FILE_BYTES} byte text limit"),
+        ));
+    }
+    std::fs::read_to_string(path)
+}
+
 /// Read and parse the JSON argument object from stdin.
 ///
 /// # Errors
@@ -125,47 +145,61 @@ pub fn confine(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    // The lexical check above handles traversal. Canonicalization is
-    // also required: a symlink inside the workspace must not become a
-    // route to a file outside it. If the workspace itself does not exist
-    // (some unit tests use synthetic roots), retain the lexical result.
-    let Ok(root) = workspace.canonicalize() else {
-        return Ok(workspace.join(normalized));
-    };
+
     let lexical_candidate = workspace.join(&normalized);
-    let candidate = root.join(&normalized);
-    match std::fs::symlink_metadata(&candidate) {
-        Ok(_) => {
-            let canonical = candidate
-                .canonicalize()
-                .map_err(|e| format!("cannot resolve {}: {e}", candidate.display()))?;
-            if !canonical.starts_with(&root) {
-                return Err(format!("path escapes workspace: {relative}"));
-            }
-            Ok(lexical_candidate)
-        }
+    let root = match workspace.canonicalize() {
+        Ok(root) => root,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut ancestor = candidate.as_path();
-            let canonical_ancestor = loop {
-                match ancestor.canonicalize() {
-                    Ok(path) => break path,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        ancestor = ancestor
-                            .parent()
-                            .ok_or_else(|| format!("path escapes workspace: {relative}"))?;
-                    }
-                    Err(error) => {
-                        return Err(format!("cannot resolve {}: {error}", ancestor.display()));
-                    }
-                }
-            };
-            if !canonical_ancestor.starts_with(&root) {
-                return Err(format!("path escapes workspace: {relative}"));
-            }
-            Ok(lexical_candidate)
+            // Synthetic roots are useful for pure path tests. Real
+            // workspaces are checked component by component below.
+            return Ok(lexical_candidate);
         }
-        Err(error) => Err(format!("cannot inspect {}: {error}", candidate.display())),
+        Err(error) => {
+            return Err(format!(
+                "cannot resolve workspace {}: {error}",
+                workspace.display()
+            ));
+        }
+    };
+
+    // Walk every existing component. In particular, symlink_metadata
+    // sees dangling symlinks even though canonicalize/read_dir would
+    // report NotFound; canonicalizing each link rejects both dangling
+    // links and links whose target leaves the workspace.
+    let mut current = root.clone();
+    let mut components = normalized.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(part) = component else {
+            continue;
+        };
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    let target = current
+                        .canonicalize()
+                        .map_err(|e| format!("cannot resolve {}: {e}", current.display()))?;
+                    if !target.starts_with(&root) {
+                        return Err(format!("path escapes workspace: {relative}"));
+                    }
+                    current = target;
+                } else if metadata.is_dir() {
+                    // Continue through a real directory.
+                } else if components.peek().is_some() {
+                    return Err(format!("not a directory: {}", current.display()));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // All existing ancestors have been checked. Missing
+                // descendants cannot redirect this operation by themselves.
+                break;
+            }
+            Err(error) => {
+                return Err(format!("cannot inspect {}: {error}", current.display()));
+            }
+        }
     }
+    Ok(lexical_candidate)
 }
 
 #[cfg(test)]
@@ -201,5 +235,13 @@ mod tests {
         std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
         std::os::unix::fs::symlink(outside.path(), workspace.path().join("link")).unwrap();
         assert!(confine(workspace.path(), "link/secret.txt").is_err());
+
+        std::os::unix::fs::symlink(
+            outside.path().join("missing-target"),
+            workspace.path().join("dangling"),
+        )
+        .unwrap();
+        assert!(confine(workspace.path(), "dangling/new.txt").is_err());
+        assert!(confine(workspace.path(), "dangling").is_err());
     }
 }

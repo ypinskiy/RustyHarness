@@ -226,11 +226,15 @@ fn missing_builtins(source: &Path, tools_dir: &Path) -> Vec<ToolView> {
 }
 
 /// Build a truncation config from the General output cap (0 =
-/// the crate default).
+/// the crate default, currently 32 KiB).
 #[must_use]
 pub fn truncation_config_from_cap(cap: usize) -> tools::TruncationConfig {
     tools::TruncationConfig {
-        max_bytes: if cap == 0 { usize::MAX } else { cap },
+        max_bytes: if cap == 0 {
+            tools::TruncationConfig::default().max_bytes
+        } else {
+            cap
+        },
         ..tools::TruncationConfig::default()
     }
 }
@@ -340,6 +344,15 @@ mod tests {
         assert!(state.disabled.contains("shell"));
         set_enabled(root.path(), &mut state, "shell", true);
         assert!(!state.disabled.contains("shell"));
+    }
+
+    #[test]
+    fn zero_output_cap_uses_default() {
+        let config = truncation_config_from_cap(0);
+        assert_eq!(
+            config.max_bytes,
+            tools::TruncationConfig::default().max_bytes
+        );
     }
 
     #[tokio::test]

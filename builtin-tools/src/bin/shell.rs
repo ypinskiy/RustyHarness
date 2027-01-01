@@ -39,9 +39,14 @@ fn main() {
             .current_dir(workspace_root())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        // The harness executor starts this binary in a process group;
+        // keep the command in that same group so a timeout kills both
+        // the wrapper and its descendants. Do not create a new group here.
+        let mut process_tree = tools::process::ProcessTreeGuard::new();
         let mut child = command
             .spawn()
             .map_err(|e| format!("cannot run command: {e}"))?;
+        process_tree.assign(Some(child.id()));
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
         let stdout_thread = std::thread::spawn(move || match stdout_pipe {
@@ -52,9 +57,14 @@ fn main() {
             Some(pipe) => read_capped(pipe, CAP).map_err(|e| e.to_string()),
             None => Ok(Vec::new()),
         });
-        let status = child
-            .wait()
-            .map_err(|e| format!("cannot wait for command: {e}"))?;
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(error) => {
+                let running = child.try_wait().ok().flatten().is_none();
+                process_tree.kill_std(&mut child, running);
+                return Err(format!("cannot wait for command: {error}"));
+            }
+        };
         let stdout = stdout_thread
             .join()
             .map_err(|_| "stdout capture failed".to_string())??;

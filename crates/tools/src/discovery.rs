@@ -128,6 +128,22 @@ pub fn discover(tools_dir: &Path) -> StartupReport {
             });
             continue;
         }
+        let confined_executable = match (
+            folder.canonicalize().ok(),
+            executable_path.canonicalize().ok(),
+        ) {
+            (Some(folder), Some(executable)) => executable.starts_with(folder),
+            _ => false,
+        };
+        if !confined_executable {
+            report.errors.push(DiscoveryError {
+                folder,
+                kind: DiscoveryErrorKind::InvalidManifest(
+                    "executable resolves outside the tool folder".to_string(),
+                ),
+            });
+            continue;
+        }
         seen_ids.insert(manifest.id.clone());
         seen_names.insert(manifest.name.clone());
         report.loaded.push(LoadedTool {

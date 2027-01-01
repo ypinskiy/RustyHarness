@@ -45,8 +45,10 @@ pub fn seed_project_files(workspace_root: &Path) -> std::io::Result<ProjectSeedR
             report.existing.push(name.to_string());
         } else {
             let content = if name == "PROJECT.md" {
-                std::fs::read_to_string(workspace_root.join("README.md"))
-                    .unwrap_or_else(|_| template.to_string())
+                crate::paths::confined_path(workspace_root, Path::new("README.md"), false)
+                    .ok()
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .unwrap_or_else(|| template.to_string())
             } else {
                 template.to_string()
             };
@@ -181,13 +183,15 @@ pub fn parse_todos(text: &str) -> Vec<TodoItem> {
         .filter_map(|(index, line)| {
             let trimmed = line.trim_start();
             let rest = trimmed.strip_prefix("- [")?;
-            let (mark, rest) = rest.split_at(1);
+            let mut chars = rest.chars();
+            let mark = chars.next()?;
+            let rest = chars.as_str();
             if !rest.starts_with(']') {
                 return None;
             }
             Some(TodoItem {
                 text: rest[1..].trim().to_string(),
-                done: mark == "x" || mark == "X",
+                done: mark == 'x' || mark == 'X',
                 line: index + 1,
             })
         })
@@ -230,6 +234,15 @@ mod tests {
             std::fs::read_to_string(root.path().join(".rustyharness/PROJECT.md")).unwrap(),
             "# My Project\n\nDescription.\n"
         );
+    }
+
+    #[test]
+    fn malformed_checkbox_lines_are_ignored_without_panicking() {
+        let items = parse_todos("- [\n- [💡] unicode mark\n- [x] valid\n");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "unicode mark");
+        assert!(!items[0].done);
+        assert!(items[1].done);
     }
 
     #[test]
@@ -300,5 +313,25 @@ mod tests {
         symlink(outside.path(), other.path().join(".rustyharness")).unwrap();
         assert!(seed_project_files(other.path()).is_err());
         assert!(!outside.path().join("TODO.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readme_symlink_cannot_seed_project_from_outside() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("README.md"), "outside secret").unwrap();
+        symlink(
+            outside.path().join("README.md"),
+            root.path().join("README.md"),
+        )
+        .unwrap();
+        seed_project_files(root.path()).unwrap();
+        let project =
+            std::fs::read_to_string(root.path().join(".rustyharness/PROJECT.md")).unwrap();
+        assert!(!project.contains("outside secret"));
+        assert!(project.contains("# Project"));
     }
 }

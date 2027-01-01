@@ -169,6 +169,10 @@ pub struct Message {
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub steered: bool,
+    /// Harness-generated messages (for example, the verification
+    /// follow-up) stay in provider history but are not user turns in UI.
+    #[serde(default)]
+    pub internal: bool,
     pub blocks: Vec<Block>,
 }
 
@@ -180,8 +184,18 @@ impl Message {
             role,
             created_at: Utc::now(),
             steered: false,
+            internal: false,
             blocks,
         }
+    }
+
+    /// Construct a harness-generated user-role instruction that must
+    /// not be counted as a user turn by transcript views.
+    #[must_use]
+    pub fn internal_user_text(text: impl Into<String>) -> Self {
+        let mut message = Self::user_text(text);
+        message.internal = true;
+        message
     }
 
     /// Assistant message with a single text block (tests/fixtures).

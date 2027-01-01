@@ -55,6 +55,18 @@ export default function Composer({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [candidates, setCandidates] = useState<string[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const steerDefaultRef = useRef(defaultSteerMode);
+
+  useEffect(() => {
+    // The backend settings arrive asynchronously. Apply a newly loaded
+    // default once, without overwriting a later manual toggle.
+    if (defaultSteerMode === undefined || defaultSteerMode === steerDefaultRef.current) {
+      return;
+    }
+    steerDefaultRef.current = defaultSteerMode;
+    const mode = defaultSteerMode === "steer" ? "steer" : "queue";
+    setSteerState((current) => reduceSteer(current, { type: "setMode", mode }).state);
+  }, [defaultSteerMode]);
 
   useEffect(() => {
     onContextChange?.(text, attachments);

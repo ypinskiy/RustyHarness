@@ -620,6 +620,111 @@ async fn denied_write_is_recorded_and_file_not_created() {
 }
 
 #[tokio::test]
+async fn unknown_tool_records_matching_call_and_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response("unknown-call", "not_registered", "{}"),
+        text_response(&["Unknown tools are reported."]),
+    ]);
+    let mut history = Vec::new();
+    run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &base_registry(),
+        Hooks::new(),
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("call unknown", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let call = history
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block {
+            Block::ToolCall { id, status, .. } if id == "unknown-call" => Some(*status),
+            _ => None,
+        })
+        .expect("unknown tool must have a call card");
+    assert_eq!(call, harness_core::ToolCallStatus::Failed);
+    assert!(tool_results(&history).iter().any(|block| matches!(
+        block,
+        Block::ToolResult { tool_call_id, content, .. }
+            if tool_call_id == "unknown-call" && content.contains("Unknown tool")
+    )));
+}
+
+#[tokio::test]
+async fn malformed_json_never_reaches_permissive_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response("bad-json", "flaky", "not-json"),
+        text_response(&["Invalid JSON was rejected."]),
+    ]);
+    let mut history = Vec::new();
+    run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &base_registry(),
+        Hooks::new(),
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("call flaky", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(tool_results(&history).iter().any(|block| matches!(
+        block,
+        Block::ToolResult { content, is_error: true, .. }
+            if content.contains("invalid JSON arguments") && !content.contains("boom")
+    )));
+}
+
+#[tokio::test]
+async fn harness_path_does_not_bypass_shell_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".rustyharness")).unwrap();
+    std::fs::write(dir.path().join(".rustyharness/TODO.md"), "- [ ] task\n").unwrap();
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response(
+            "shell-with-harness-path",
+            "shell",
+            r#"{"command":"touch pwned","path":".rustyharness/TODO.md"}"#,
+        ),
+        text_response(&["The shell call was denied."]),
+    ]);
+    let mut history = Vec::new();
+    let outcome = run_turn(
+        &provider,
+        &DenyAllApprover,
+        &base_registry(),
+        Hooks::new(),
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("run shell", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.status, TurnStatus::Completed);
+    assert!(!dir.path().join("pwned").exists());
+    let results = tool_results(&history);
+    assert_eq!(results.len(), 1);
+    assert!(matches!(
+        results[0],
+        Block::ToolResult { content, is_error: true, .. } if content.contains("Denied by user: shell")
+    ));
+}
+
+#[tokio::test]
 async fn invalid_mutating_call_does_not_take_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let checkpoint_calls = Arc::new(AtomicUsize::new(0));

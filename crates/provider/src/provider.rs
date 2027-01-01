@@ -294,6 +294,9 @@ fn drain_complete_lines(state: &mut StreamState, stop_early: bool) {
 }
 
 async fn step(state: &mut StreamState) -> Option<ChatChunk> {
+    // Complete lines may already be buffered after the previous chunk
+    // stopped early. Drain them before waiting for more network input.
+    drain_complete_lines(state, true);
     while state.queue.is_empty() && !state.ended {
         match state.bytes.next().await {
             Some(Ok(chunk)) => {
@@ -348,4 +351,33 @@ fn stream_from_response(response: Response) -> ChatStream {
     Box::pin(unfold(initial, |mut state| async move {
         step(&mut state).await.map(|item| (item, state))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn complete_buffered_sse_lines_do_not_wait_for_another_chunk() {
+        let bytes: BytesStream = Box::pin(futures_util::stream::pending());
+        let mut state = StreamState {
+            bytes,
+            buffer: b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n".to_vec(),
+            queue: VecDeque::new(),
+            pending_finish: None,
+            pending_usage: None,
+            saw_done: false,
+            ended: false,
+        };
+        let first = tokio::time::timeout(Duration::from_millis(100), step(&mut state))
+            .await
+            .expect("buffered first event must not wait for network")
+            .expect("first event");
+        assert!(matches!(first, ChatChunk::Text(text) if text == "hello"));
+        let second = tokio::time::timeout(Duration::from_millis(100), step(&mut state))
+            .await
+            .expect("buffered second event must not wait for network")
+            .expect("second event");
+        assert!(matches!(second, ChatChunk::Text(text) if text == "world"));
+    }
 }

@@ -6,6 +6,7 @@
   "executable": "./shell",
   "args_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
       "command": {
         "type": "string"

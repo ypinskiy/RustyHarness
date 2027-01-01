@@ -97,6 +97,10 @@ impl Tool for RecordingWriter {
         "test"
     }
 
+    fn allows_harness_file_bypass(&self) -> bool {
+        true
+    }
+
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> Result<ToolOutput> {
         self.calls.lock().unwrap().push(args.to_string());
         Ok(ToolOutput::ok("written"))

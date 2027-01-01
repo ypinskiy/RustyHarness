@@ -34,6 +34,7 @@ fn make_tool(dir: &Path, id: &str, script: &str, timeout_seconds: u64) -> Subpro
         side_effects: SideEffects::ReadOnly,
         timeout_seconds,
         builtin: false,
+        harness_file_bypass: false,
     };
     SubprocessTool::new(manifest, script_path)
 }

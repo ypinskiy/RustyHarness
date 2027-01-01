@@ -53,4 +53,22 @@ describe("Composer", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(props.onSteer).toHaveBeenCalledWith("steer now", []);
   });
+
+  it("applies a steer default loaded after mount", () => {
+    const props = {
+      running: true,
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onEnqueue: vi.fn(),
+      onSteer: vi.fn(),
+      onDequeue: vi.fn(),
+      onPickFiles: vi.fn().mockResolvedValue([]),
+      onAttachFile: vi.fn(),
+    };
+    const { rerender } = render(<Composer {...props} />);
+    rerender(<Composer {...props} defaultSteerMode="steer" />);
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "redirect" } });
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(props.onSteer).toHaveBeenCalledWith("redirect", []);
+  });
 });
