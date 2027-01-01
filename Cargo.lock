@@ -1576,6 +1576,7 @@ dependencies = [
  "chrono",
  "extensions",
  "futures-util",
+ "jsonschema",
  "mcp",
  "provider",
  "serde",

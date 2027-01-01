@@ -10,10 +10,11 @@ use serde_json::Value;
 use crate::{
     error::McpError,
     http::HttpClient,
-    stdio::StdioClient,
+    stdio::StdioClientManager,
     transport::{ServerConfig, Transport},
     types::{CallToolResult, ServerInfo, ToolDefinition},
 };
+use tools::ToolContext;
 
 /// Default per-request timeout for MCP calls.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,6 +36,17 @@ pub trait McpClient: Send + Sync {
         name: &str,
         arguments: Value,
     ) -> std::result::Result<CallToolResult, McpError>;
+
+    /// Call with workspace context. Remote transports can ignore it;
+    /// stdio transports use it to select a workspace-confined process.
+    async fn call_tool_with_context(
+        &self,
+        name: &str,
+        arguments: Value,
+        _ctx: &ToolContext,
+    ) -> std::result::Result<CallToolResult, McpError> {
+        self.call_tool(name, arguments).await
+    }
 
     /// Best-effort teardown (kills a stdio child; HTTP is a no-op).
     async fn shutdown(&self);
@@ -60,7 +72,7 @@ pub async fn connect(
                 .as_deref()
                 .ok_or_else(|| McpError::Config(format!("stdio server {id:?} has no command")))?;
             Ok(Arc::new(
-                StdioClient::connect(id, command, &config.args, &config.env).await?,
+                StdioClientManager::connect(id, command, &config.args, &config.env).await?,
             ))
         }
         Transport::Http => {

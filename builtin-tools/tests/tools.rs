@@ -58,6 +58,19 @@ fn read_full_and_range() {
 }
 
 #[test]
+fn read_empty_file_returns_empty_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("empty.txt"), "").unwrap();
+    let result = run(
+        "read",
+        dir.path(),
+        &serde_json::json!({"path": "empty.txt"}),
+    );
+    assert_eq!(result["is_error"], serde_json::json!(false));
+    assert_eq!(content(&result), "");
+}
+
+#[test]
 fn list_dir_sorted_with_hidden_skipped() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("b.txt"), "").unwrap();
@@ -155,6 +168,27 @@ fn write_creates_parents_and_edit_requires_unique_match() {
     );
     assert_eq!(dup["is_error"], serde_json::json!(true));
     assert!(content(&dup).contains("unique"), "{}", content(&dup));
+}
+
+#[test]
+#[cfg(unix)]
+#[test]
+fn grep_does_not_follow_directory_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("safe.txt"), "apple safe").unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "apple secret").unwrap();
+    symlink(outside.path(), workspace.path().join("link")).unwrap();
+    let result = run(
+        "grep",
+        workspace.path(),
+        &serde_json::json!({"pattern": "apple"}),
+    );
+    let output = content(&result);
+    assert!(output.contains("safe.txt"), "{output}");
+    assert!(!output.contains("secret"), "{output}");
 }
 
 #[test]

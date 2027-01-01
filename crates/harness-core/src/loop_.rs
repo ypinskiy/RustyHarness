@@ -6,7 +6,7 @@
 //!
 //! The loop is deliberately agnostic about which tools exist:
 //! it executes whatever the [`ToolRegistry`] holds, plus the
-//! harness-internal `ask_user` pseudo-tool. Path safety, seeding,
+//! harness-internal `ask_user` and `todo` pseudo-tools. Path safety, seeding,
 //! and the subprocess executor are Phase 3.5's job.
 
 use std::{collections::HashSet, path::Path, time::Instant};
@@ -43,9 +43,22 @@ fn ask_user_definition() -> ToolDefinition {
                 "kind": { "type": "string", "enum": ["freeform", "multiple_choice"] },
                 "options": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 4 }
             },
-            "required": ["question", "kind"]
+            "required": ["question", "kind"],
+            "allOf": [{
+                "if": { "properties": { "kind": { "const": "multiple_choice" } } },
+                "then": { "required": ["options"] }
+            }]
         }),
     }
+}
+
+fn validate_ask_user_args(args: &Value) -> std::result::Result<(), String> {
+    let validator = jsonschema::validator_for(&ask_user_definition().parameters)
+        .map_err(|error| format!("invalid ask_user schema: {error}"))?;
+    if let Some(error) = validator.iter_errors(args).next() {
+        return Err(format!("{}: {error}", error.instance_path));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -67,6 +80,9 @@ pub struct TurnInput {
     pub supports_reasoning: bool,
     /// BPE estimator used for fallback context/compaction estimates.
     pub tokenizer: crate::tokenizer::TokenizerKind,
+    /// Initial todo snapshot. `None` reconstructs it from `history`; the
+    /// desktop shell supplies a snapshot including archived messages.
+    pub todo_items: Option<Vec<crate::todo::TodoItem>>,
 }
 
 impl TurnInput {
@@ -81,6 +97,7 @@ impl TurnInput {
             supports_tools: true,
             supports_reasoning: true,
             tokenizer: crate::tokenizer::TokenizerKind::Char,
+            todo_items: None,
         }
     }
 }
@@ -195,17 +212,40 @@ fn parse_args(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!({ "_raw": raw }))
 }
 
+fn report_protocol_error(history: &mut Vec<Message>, hooks: &LoopHooks, error: &str) {
+    let message = format!("Tool call protocol error: {error}");
+    history.push(Message::new(
+        MessageRole::System,
+        vec![Block::text(message.clone())],
+    ));
+    hooks
+        .reporter
+        .report(crate::hooks::StreamEvent::Error { message });
+}
+
+fn redact_output(output: &ToolOutput, secret_detection: bool) -> (String, bool, Option<Value>) {
+    if !secret_detection {
+        return (output.content.clone(), false, output.details.clone());
+    }
+    let (content, content_redacted) = crate::secrets::detect_and_redact(&output.content);
+    let (details, details_redacted) = match output.details.as_ref() {
+        Some(details) => {
+            let redacted = crate::secrets::redact_json_secrets(details);
+            let changed = redacted != *details;
+            (Some(redacted), changed)
+        }
+        None => (None, false),
+    };
+    (content, content_redacted || details_redacted, details)
+}
+
 fn record_tool_result(
     history: &mut Vec<Message>,
     call: &ToolCall,
     output: &ToolOutput,
     secret_detection: bool,
 ) {
-    let (content, redacted) = if secret_detection {
-        crate::secrets::detect_and_redact(&output.content)
-    } else {
-        (output.content.clone(), false)
-    };
+    let (content, redacted, details) = redact_output(output, secret_detection);
     history.push(Message::new(
         MessageRole::Tool,
         vec![Block::ToolResult {
@@ -214,6 +254,7 @@ fn record_tool_result(
             content,
             is_error: output.is_error,
             redacted,
+            details,
         }],
     ));
 }
@@ -283,11 +324,7 @@ fn complete_tool_call(
     started: Instant,
     reporter: &dyn crate::hooks::StreamReporter,
 ) {
-    let (content, redacted) = if secret_detection {
-        crate::secrets::detect_and_redact(&output.content)
-    } else {
-        (output.content.clone(), false)
-    };
+    let (content, redacted, _) = redact_output(output, secret_detection);
     let finished_at = Utc::now();
     let duration_ms = elapsed_ms(started);
     if let Some(msg) = history.get_mut(msg_idx) {
@@ -384,6 +421,10 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
         });
 
     let system_prompt = build_system_prompt(sources);
+    let mut todo_items = input
+        .todo_items
+        .clone()
+        .unwrap_or_else(|| crate::todo::state_from_messages(history));
     let mut turn_status = TurnStatus::Completed;
     let mut iterations = 0usize;
 
@@ -434,6 +475,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 })
                 .collect();
             request.tools.push(ask_user_definition());
+            request.tools.push(crate::todo::definition());
         }
 
         let mut stream = match tokio::select! {
@@ -544,8 +586,53 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             turn_status = TurnStatus::Interrupted;
             break;
         }
+        if matches!(
+            &finish_reason,
+            Some(FinishReason::Length | FinishReason::ContentFilter)
+        ) {
+            let message = if matches!(&finish_reason, Some(FinishReason::Length)) {
+                "Model response was truncated because the output token limit was reached."
+            } else {
+                "Model response was stopped by a content filter."
+            };
+            let message = format!("[Response incomplete]\n{message}");
+            history.push(Message::new(
+                MessageRole::System,
+                vec![Block::text(message.clone())],
+            ));
+            hooks
+                .reporter
+                .report(crate::hooks::StreamEvent::Error { message });
+            turn_status = TurnStatus::Interrupted;
+            break;
+        }
 
-        let calls = accumulator.finish();
+        let calls = match accumulator.finish() {
+            Ok(calls) => calls,
+            Err(error) => {
+                report_protocol_error(history, &hooks, &error);
+                turn_status = TurnStatus::Interrupted;
+                break;
+            }
+        };
+        if finish_reason == Some(FinishReason::ToolCalls) && calls.is_empty() {
+            report_protocol_error(
+                history,
+                &hooks,
+                "provider requested tool calls but no complete calls were received",
+            );
+            turn_status = TurnStatus::Interrupted;
+            break;
+        }
+        if !calls.is_empty() && finish_reason != Some(FinishReason::ToolCalls) {
+            report_protocol_error(
+                history,
+                &hooks,
+                "tool calls arrived without a tool_calls finish reason",
+            );
+            turn_status = TurnStatus::Interrupted;
+            break;
+        }
         let is_tool_turn = finish_reason == Some(FinishReason::ToolCalls) && !calls.is_empty();
         if !is_tool_turn {
             // Verification gate (§3.19): one follow-up when mutations
@@ -572,13 +659,83 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
             }
             let call = calls[index].clone();
 
-            if call.name == ASK_USER_TOOL {
-                let pause_started = Instant::now();
-                let output = tokio::select! {
-                    output = handle_ask_user(&hooks, &call) => output,
-                    () = token.cancelled() => ToolOutput::error("Cancelled"),
+            if call.name == crate::todo::TODO_TOOL {
+                let args = parse_args(&call.arguments);
+                let msg_idx = open_tool_call(
+                    history,
+                    &call,
+                    Some("harness".to_string()),
+                    reuse_streamed_assistant,
+                    &*hooks.reporter,
+                );
+                let started_at = Utc::now();
+                let started = Instant::now();
+                let output = crate::todo::execute_todo(&args, &todo_items);
+                if !output.is_error
+                    && let Some(updated) = crate::todo::todos_from_details(output.details.as_ref())
+                {
+                    todo_items = updated;
+                }
+                let call_status = if output.is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Succeeded
                 };
-                idle_ms += elapsed_ms(pause_started);
+                complete_tool_call(
+                    history,
+                    msg_idx,
+                    &call.id,
+                    call_status,
+                    &output,
+                    config.secret_detection,
+                    started_at,
+                    started,
+                    &*hooks.reporter,
+                );
+                record_tool_result(history, &call, &output, config.secret_detection);
+                stats.tool_calls += 1;
+                index += 1;
+                continue;
+            }
+
+            if call.name == ASK_USER_TOOL {
+                let args = parse_args(&call.arguments);
+                let msg_idx = open_tool_call(
+                    history,
+                    &call,
+                    Some("harness".to_string()),
+                    reuse_streamed_assistant,
+                    &*hooks.reporter,
+                );
+                let started_at = Utc::now();
+                let started = Instant::now();
+                let output = if let Err(error) = validate_ask_user_args(&args) {
+                    ToolOutput::error(format!("Invalid arguments for ask_user: {error}"))
+                } else {
+                    let pause_started = Instant::now();
+                    let output = tokio::select! {
+                        output = handle_ask_user(&hooks, &args) => output,
+                        () = token.cancelled() => ToolOutput::error("Cancelled"),
+                    };
+                    idle_ms += elapsed_ms(pause_started);
+                    output
+                };
+                let call_status = if output.is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Succeeded
+                };
+                complete_tool_call(
+                    history,
+                    msg_idx,
+                    &call.id,
+                    call_status,
+                    &output,
+                    config.secret_detection,
+                    started_at,
+                    started,
+                    &*hooks.reporter,
+                );
                 record_tool_result(history, &call, &output, config.secret_detection);
                 stats.tool_calls += 1;
                 index += 1;
@@ -694,11 +851,7 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 continue;
             }
 
-            // Mutating: checkpoint once per turn, then approval.
-            if !checkpoint_taken {
-                hooks.checkpoint.before_first_mutation(workspace_root).await;
-                checkpoint_taken = true;
-            }
+            // Mutating: validate and approve before taking a checkpoint.
             let args = parse_args(&call.arguments);
             let msg_idx = open_tool_call(
                 history,
@@ -766,6 +919,10 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 index += 1;
                 continue;
             }
+            if !checkpoint_taken {
+                hooks.checkpoint.before_first_mutation(workspace_root).await;
+                checkpoint_taken = true;
+            }
             let context = ToolContext {
                 workspace_root: workspace_root.to_path_buf(),
             };
@@ -793,9 +950,11 @@ pub async fn run_turn<P: ChatProvider, A: Approver>(
                 started,
                 &*hooks.reporter,
             );
-            mutated_any = true;
-            batch_mutated = true;
-            stats.mutations += 1;
+            if !output.is_error {
+                mutated_any = true;
+                batch_mutated = true;
+                stats.mutations += 1;
+            }
             if !output.is_error && config.verification_tool_names.contains(&call.name) {
                 verified = true;
             }
@@ -917,12 +1076,11 @@ fn report_delta(
     }
 }
 
-async fn handle_ask_user(hooks: &LoopHooks, call: &ToolCall) -> ToolOutput {
-    let args = parse_args(&call.arguments);
+async fn handle_ask_user(hooks: &LoopHooks, args: &Value) -> ToolOutput {
     let question = args
         .get("question")
         .and_then(Value::as_str)
-        .unwrap_or("(no question)")
+        .unwrap_or_default()
         .to_string();
     let kind = if args.get("kind").and_then(Value::as_str) == Some("multiple_choice") {
         QuestionKind::MultipleChoice
@@ -1012,7 +1170,8 @@ mod tests {
             false,
             &reporter,
         );
-        let output = ToolOutput::ok("sk-abc123def456ghi789");
+        let mut output = ToolOutput::ok("sk-abc123def456ghi789");
+        output.details = Some(json!({"todos": [{"content": "sk-abc123def456ghi789"}]}));
         complete_tool_call(
             &mut history,
             index,

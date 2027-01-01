@@ -134,13 +134,17 @@ pub fn discover_with_extensions<S: std::hash::BuildHasher>(
 ) -> SkillReport {
     let mut report = SkillReport::default();
     let mut seen: HashMap<String, SkillSource> = HashMap::new();
-    let mut roots: Vec<(PathBuf, SkillSource)> = vec![
-        (global_dir.join("skills"), SkillSource::Global),
-        (
-            workspace_root.join(".rustyharness").join("skills"),
-            SkillSource::Project,
-        ),
-    ];
+    let mut roots: Vec<(PathBuf, SkillSource)> = Vec::new();
+    if let Ok(dir) = crate::paths::confined_path(global_dir, Path::new("skills"), true) {
+        roots.push((dir, SkillSource::Global));
+    }
+    if let Ok(dir) = crate::paths::confined_path(
+        workspace_root,
+        Path::new(".rustyharness").join("skills").as_path(),
+        true,
+    ) {
+        roots.push((dir, SkillSource::Project));
+    }
     for (id, dir) in extension_roots {
         roots.push((dir.clone(), SkillSource::Extension(id.clone())));
     }
@@ -181,12 +185,26 @@ pub fn discover_with_extensions<S: std::hash::BuildHasher>(
 }
 
 fn markdown_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(root_metadata) = std::fs::symlink_metadata(dir) else {
+        return Vec::new();
+    };
+    if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+        return Vec::new();
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            if kind.is_symlink() || !kind.is_file() {
+                return None;
+            }
+            let path = entry.path();
+            path.extension()
+                .is_some_and(|ext| ext == "md")
+                .then_some(path)
+        })
         .collect();
     files.sort();
     files
@@ -314,5 +332,34 @@ mod tests {
             vec![("zed".to_string(), "zed body".to_string())]
         );
         assert_eq!(registry.load_body("alpha").as_deref(), Some("alpha body"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_skill_files_are_not_loaded() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let global = root.path().join("global");
+        let workspace = root.path().join("workspace");
+        let outside = tempfile::tempdir().unwrap();
+        write_skill(
+            &workspace.join(".rustyharness").join("skills"),
+            "safe.md",
+            "---\nname: safe\n---\nsafe body",
+        );
+        std::fs::write(
+            outside.path().join("secret.md"),
+            "---\nname: secret\n---\nsecret body",
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("secret.md"),
+            workspace.join(".rustyharness/skills/link.md"),
+        )
+        .unwrap();
+        let report = discover(&global, &workspace, &HashSet::new());
+        assert_eq!(report.skills.len(), 1);
+        assert_eq!(report.skills[0].name, "safe");
     }
 }

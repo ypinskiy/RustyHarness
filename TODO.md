@@ -4,6 +4,48 @@ Ordered build checklist. Work top to bottom; each phase gates the next
 unless noted. Check items off as they land. `PLAN.md` is the design
 reference; this file is the execution order.
 
+## Commit and push — current
+
+- [x] Review and stage the completed review fixes and Pi-compatible todo tool.
+- [x] Create a commit on `main`.
+- [ ] Push `main` to `origin` and verify the working tree is clean.
+
+## Todo tool — current
+
+- [x] Inspect Pi's `extensions/todo.ts` and RustyHarness's tool/session architecture.
+- [x] Add the Pi-compatible `todo` read/write tool, schema, defaults, and validation.
+- [x] Persist todo snapshots in tool-result details and restore them across reloads, compaction, and forks.
+- [x] Add unit and agent-loop regression tests for todo behavior and persistence.
+- [x] Update `PLAN.md`/`README.md` and run formatting, lint, tests, and builds.
+
+  Todo validation passed: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, frontend lint/tests/build, and `git diff --check`.
+
+## Code review — current pass
+
+- [x] Inventory the workspace, source layout, and available validation commands.
+- [x] Review the Rust backend for correctness, security, and reliability bugs.
+- [x] Review the React/TypeScript frontend for correctness, accessibility, and performance issues.
+- [x] Run available formatting, lint, test, and build checks; record results.
+
+  Validation on this host: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace` passed; frontend `npm test` (18 files/56 tests), `npm run lint`, and `npm run build` passed. Initial npm invocations from the repository root were corrected by running them in `frontend/`.
+- [x] Consolidate findings into prioritized bugs, improvements, and feature opportunities with file/line references (see `PLAN.md` §10).
+- [x] Synchronize `PLAN.md`, `README.md`, and this checklist with the review outcome.
+
+## Bug-fix pass — current
+
+- [x] Fix workspace routing in `send_message` and add regression coverage.
+- [x] Harden project/context/skill and recursive-grep path confinement; add symlink tests.
+- [x] Surface incomplete streamed tool calls instead of dropping them; add provider/loop tests.
+- [x] Correct checkpoint timing and mutation accounting; add agent-loop tests.
+- [x] Persist and validate `ask_user` tool calls; add loop/UI coverage.
+- [x] Make session forks point-in-time and preserve transcript statistics; add store tests.
+- [x] Fix MCP health reporting, child cleanup, and workspace context; add tests.
+- [x] Correct context precedence and surface context overflow; add skills/prompt tests.
+- [x] Harden provider finish handling, timeouts, and request compatibility; add provider tests.
+- [x] Protect credentials/config and clean up provider/session resources; add tests.
+- [x] Fix empty reads, initial staged diffs, checkpoint deletion, approval timers, and session/UI state; add tests.
+- [x] Run formatting, lint, tests, and builds; synchronize `PLAN.md`, `README.md`, and `TODO.md`.
+
 **Conventions**
 
 - Every feature: implementation + tests + a manual QA pass (listed at

@@ -3,7 +3,7 @@ import type { RepoStatus } from "../lib/api";
 interface GitSectionProps {
   status: RepoStatus | null;
   selectedPath: string | null;
-  onSelectFile: (path: string) => void;
+  onSelectFile: (path: string, staged: boolean) => void;
   onRefresh: () => void;
 }
 
@@ -22,10 +22,10 @@ export default function GitSection({
       </div>
     );
   }
-  const groups: { label: string; files: { path: string }[] }[] = [
-    { label: "Staged", files: status.staged },
-    { label: "Unstaged", files: status.unstaged },
-    { label: "Untracked", files: status.untracked },
+  const groups: { label: string; staged: boolean; files: { path: string }[] }[] = [
+    { label: "Staged", staged: true, files: status.staged },
+    { label: "Unstaged", staged: false, files: status.unstaged },
+    { label: "Untracked", staged: false, files: status.untracked },
   ];
   return (
     <div className="border-t border-line px-3 py-2 border-line">
@@ -57,7 +57,7 @@ export default function GitSection({
                     <button
                       type="button"
                       aria-current={selectedPath === file.path ? "true" : undefined}
-                      onClick={() => onSelectFile(file.path)}
+                      onClick={() => onSelectFile(file.path, group.staged)}
                       className={`block w-full truncate px-2 py-0.5 text-left font-mono text-sm hover:bg-surface-2 ${
                         selectedPath === file.path ? "bg-surface-3" : ""
                       }`}

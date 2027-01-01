@@ -71,6 +71,13 @@ impl TurnRecord {
     }
 }
 
+/// Messages archived by one compaction, linked to its transcript block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveBatch {
+    pub compaction_message_id: String,
+    pub messages: Vec<Message>,
+}
+
 /// One persisted conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -90,6 +97,10 @@ pub struct Session {
     /// (§5.3). Compaction blocks in `messages` summarize them.
     #[serde(default)]
     pub archived_messages: Vec<Message>,
+    /// Archive batches let forks retain only compactions present in their
+    /// retained prefix. Older session files simply have an empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archive_batches: Vec<ArchiveBatch>,
     #[serde(default)]
     pub turns: Vec<TurnRecord>,
     /// Snapshot of `tool -> version` seen in this session
@@ -114,6 +125,7 @@ impl Session {
             stats: SessionStats::default(),
             messages: Vec::new(),
             archived_messages: Vec::new(),
+            archive_batches: Vec::new(),
             turns: Vec::new(),
             tool_versions: BTreeMap::new(),
         }
@@ -165,6 +177,34 @@ impl Session {
         self.updated_at = Utc::now();
     }
 
+    fn archive_batches_for_fork(
+        &self,
+        kept_compaction_ids: &HashSet<String>,
+        total_compactions: usize,
+    ) -> Vec<ArchiveBatch> {
+        // New sessions record each archive batch explicitly. For a legacy
+        // session with exactly one compaction, its flat archive is unambiguous;
+        // with multiple compactions we refuse to guess and omit legacy archives.
+        if !self.archive_batches.is_empty() {
+            return self
+                .archive_batches
+                .iter()
+                .filter(|batch| kept_compaction_ids.contains(&batch.compaction_message_id))
+                .cloned()
+                .collect();
+        }
+        if kept_compaction_ids.len() == 1
+            && total_compactions == 1
+            && let Some(compaction_message_id) = kept_compaction_ids.iter().next()
+        {
+            return vec![ArchiveBatch {
+                compaction_message_id: compaction_message_id.clone(),
+                messages: self.archived_messages.clone(),
+            }];
+        }
+        Vec::new()
+    }
+
     /// Fork this session at `message_id` (inclusive): the new
     /// session keeps the transcript up to that point and, when
     /// the kept prefix contains a compaction block, the archive
@@ -178,14 +218,82 @@ impl Session {
         let Some(index) = self.messages.iter().position(|m| m.id == message_id) else {
             return Err(StoreError::MessageNotFound(message_id.to_string()));
         };
+        let cutoff_created_at = self.messages[index].created_at;
         let kept: Vec<Message> = self.messages[..=index].to_vec();
-        let has_compaction = kept.iter().any(|m| {
-            m.blocks
+        let mut kept_compaction_ids = HashSet::new();
+        let mut total_compactions = 0usize;
+        for message in &self.messages {
+            if message
+                .blocks
                 .iter()
-                .any(|b| matches!(b, Block::Compaction { .. }))
-        });
+                .any(|block| matches!(block, Block::Compaction { .. }))
+            {
+                total_compactions += 1;
+            }
+        }
+        for message in &kept {
+            if message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Compaction { .. }))
+            {
+                kept_compaction_ids.insert(message.id.clone());
+            }
+        }
+
+        let selected_batches =
+            self.archive_batches_for_fork(&kept_compaction_ids, total_compactions);
+        let archived_messages: Vec<Message> = selected_batches
+            .iter()
+            .flat_map(|batch| batch.messages.iter().cloned())
+            .collect();
+
+        let mut turns: Vec<TurnRecord> = self
+            .turns
+            .iter()
+            .filter(|turn| turn.started_at <= cutoff_created_at)
+            .cloned()
+            .collect();
+        for (index, turn) in turns.iter_mut().enumerate() {
+            turn.turn = index + 1;
+        }
+        let stats = SessionStats {
+            prompt_tokens: turns.iter().fold(0_u32, |total, turn| {
+                total.saturating_add(turn.prompt_tokens)
+            }),
+            completion_tokens: turns.iter().fold(0_u32, |total, turn| {
+                total.saturating_add(turn.completion_tokens)
+            }),
+            active_ms: turns
+                .iter()
+                .fold(0_u64, |total, turn| total.saturating_add(turn.active_ms)),
+            idle_ms: turns
+                .iter()
+                .fold(0_u64, |total, turn| total.saturating_add(turn.idle_ms)),
+            turn_count: turns.len(),
+            tool_calls: turns
+                .iter()
+                .fold(0_usize, |total, turn| total.saturating_add(turn.tool_calls)),
+            mutations: turns
+                .iter()
+                .fold(0_usize, |total, turn| total.saturating_add(turn.mutations)),
+        };
+        let mut tool_versions = BTreeMap::new();
+        for message in kept.iter().chain(archived_messages.iter()) {
+            for block in &message.blocks {
+                if let Block::ToolCall {
+                    tool,
+                    tool_version: Some(version),
+                    ..
+                } = block
+                {
+                    tool_versions.insert(tool.clone(), version.clone());
+                }
+            }
+        }
+
         let now = Utc::now();
-        let mut forked = Session {
+        Ok(Session {
             id: Uuid::new_v4(),
             workspace_id: self.workspace_id,
             title: format!("Fork of {}", self.title),
@@ -194,32 +302,13 @@ impl Session {
             schema_version: SCHEMA_VERSION,
             provider_id: self.provider_id.clone(),
             model: self.model.clone(),
-            stats: SessionStats::default(),
+            stats,
             messages: kept,
-            archived_messages: if has_compaction {
-                self.archived_messages.clone()
-            } else {
-                Vec::new()
-            },
-            turns: Vec::new(),
-            tool_versions: BTreeMap::new(),
-        };
-        // Recompute stats/snapshot from the kept transcript so
-        // the fork's aggregates match its messages, not the
-        // original's later turns.
-        for message in &forked.messages {
-            for block in &message.blocks {
-                if let Block::ToolCall {
-                    tool,
-                    tool_version: Some(version),
-                    ..
-                } = block
-                {
-                    forked.tool_versions.insert(tool.clone(), version.clone());
-                }
-            }
-        }
-        Ok(forked)
+            archived_messages,
+            archive_batches: selected_batches,
+            turns,
+            tool_versions,
+        })
     }
 }
 
@@ -578,6 +667,81 @@ mod tests {
             session.fork("missing"),
             Err(StoreError::MessageNotFound(_))
         ));
+    }
+
+    #[test]
+    fn fork_selects_only_compactions_in_prefix_and_preserves_stats() {
+        let mut session = sample_session();
+        let compaction = |text: &str| Block::Compaction {
+            text: text.to_string(),
+            compacted_turn_count: 1,
+            kept_turn_count: 1,
+            model: "test-model".to_string(),
+            tokens_before: 100,
+            tokens_after: 10,
+            started_at: None,
+            finished_at: None,
+            duration_ms: None,
+        };
+        let first = Message::new(
+            harness_core::MessageRole::Assistant,
+            vec![compaction("first summary")],
+        );
+        let second = Message::new(
+            harness_core::MessageRole::Assistant,
+            vec![compaction("second summary")],
+        );
+        session.messages = vec![
+            Message::user_text("before"),
+            first.clone(),
+            Message::user_text("middle"),
+            second.clone(),
+            Message::user_text("after"),
+        ];
+        let early = Message::user_text("early archive");
+        let late = Message::user_text("late archive");
+        session.archived_messages = vec![early.clone(), late.clone()];
+        session.archive_batches = vec![
+            ArchiveBatch {
+                compaction_message_id: first.id.clone(),
+                messages: vec![early],
+            },
+            ArchiveBatch {
+                compaction_message_id: second.id.clone(),
+                messages: vec![late],
+            },
+        ];
+        let turn = |number: usize, started_at: DateTime<Utc>, tokens: u32| TurnRecord {
+            turn: number,
+            model: "test-model".to_string(),
+            prompt_tokens: tokens,
+            completion_tokens: 2,
+            total_tokens: tokens + 2,
+            estimated: false,
+            active_ms: 100,
+            idle_ms: 10,
+            tool_calls: 1,
+            mutations: 1,
+            verified: true,
+            started_at,
+        };
+        session.turns = vec![
+            turn(1, first.created_at, 10),
+            turn(2, second.created_at, 20),
+        ];
+
+        let forked = session.fork(&first.id).unwrap();
+        assert_eq!(forked.archived_messages.len(), 1);
+        assert!(matches!(
+            &forked.archived_messages[0].blocks[0],
+            Block::Text { text, .. } if text == "early archive"
+        ));
+        assert_eq!(forked.archive_batches.len(), 1);
+        assert_eq!(forked.archive_batches[0].compaction_message_id, first.id);
+        assert_eq!(forked.stats.turn_count, 1);
+        assert_eq!(forked.stats.prompt_tokens, 10);
+        assert_eq!(forked.turns.len(), 1);
+        assert_eq!(forked.turns[0].turn, 1);
     }
 
     #[test]

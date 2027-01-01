@@ -12,6 +12,7 @@ function setup(running = false) {
     onDequeue: vi.fn(),
     onPickFiles: vi.fn().mockResolvedValue(["src/main.rs"]),
     onAttachFile: vi.fn(),
+    onContextChange: vi.fn(),
   };
   render(<Composer {...props} />);
   return props;
@@ -26,6 +27,12 @@ describe("Composer", () => {
     expect(props.onSend).not.toHaveBeenCalled();
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(props.onSend).toHaveBeenCalledWith("hello", []);
+  });
+
+  it("reports the current draft for context usage", () => {
+    const props = setup();
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "draft" } });
+    expect(props.onContextChange).toHaveBeenLastCalledWith("draft", []);
   });
 
   it("shows Stop while running and queues in queue mode", () => {

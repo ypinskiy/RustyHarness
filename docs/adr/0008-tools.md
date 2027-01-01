@@ -41,9 +41,11 @@ single seeded folder explicitly.
 at startup, before the first agent run, in sorted order. No
 watcher, no re-scan. Settings → Tools states this explicitly.
 
-**One exception:** `load_skill` (and `ask_user`, Phase 3) stay
-harness-internal Rust tools — they read in-memory registries
-and cannot be folders.
+**Internal exceptions:** `load_skill`, `ask_user`, and `todo` stay
+harness-internal Rust tools — they use in-memory registries, UI channels,
+or session-branch state and cannot be folders. The `todo` tool ports Pi's
+`extensions/todo.ts` read/write interface and persists snapshots in
+tool-result details.
 
 ## Locked `tool.json` schema
 

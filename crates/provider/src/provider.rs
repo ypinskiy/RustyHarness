@@ -5,7 +5,7 @@
 //! streaming, malformed chunks and disconnects surface as
 //! [`ChatChunk::Error`] so partial text is preserved.
 
-use std::{collections::VecDeque, pin::Pin};
+use std::{collections::VecDeque, pin::Pin, time::Duration};
 
 use futures_util::{Stream, StreamExt, stream::unfold};
 use reqwest::{RequestBuilder, Response};
@@ -58,6 +58,9 @@ pub trait ChatProvider: Send + Sync {
     }
 }
 
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(300);
+
 pub struct OpenAiCompatibleProvider {
     config: ProviderConfig,
     client: reqwest::Client,
@@ -69,7 +72,10 @@ impl OpenAiCompatibleProvider {
     /// Returns [`ProviderError::Transport`] if the HTTP client
     /// cannot be built.
     pub fn new(config: ProviderConfig) -> Result<Self> {
-        let client = reqwest::Client::builder().build()?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+            .read_timeout(DEFAULT_READ_TIMEOUT)
+            .build()?;
         Ok(Self { config, client })
     }
 

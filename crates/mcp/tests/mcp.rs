@@ -96,6 +96,22 @@ async fn connect_all_merges_tools_with_side_effects_and_validation() {
     assert!(!out.is_error);
     assert_eq!(out.content, "hi");
 
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_ctx = ToolContext {
+        workspace_root: workspace.path().to_path_buf(),
+    };
+    let out = echo
+        .execute(json!({ "text": "__workspace__" }), &workspace_ctx)
+        .await
+        .unwrap();
+    let expected = workspace.path().canonicalize().unwrap();
+    assert!(
+        out.content
+            .contains(&expected.to_string_lossy().to_string()),
+        "server did not receive workspace cwd/env: {}",
+        out.content
+    );
+
     let add = registry.get("mcp:mock:add").unwrap();
     assert_eq!(add.side_effects(), tools::SideEffects::Mutating);
     // Invalid args are rejected before the server is called.

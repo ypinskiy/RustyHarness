@@ -77,6 +77,7 @@ export type Block =
       content: string;
       is_error: boolean;
       redacted: boolean;
+      details?: unknown;
     }
   | {
       type: "compaction";

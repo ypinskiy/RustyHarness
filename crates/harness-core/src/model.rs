@@ -85,6 +85,10 @@ pub enum Block {
         /// True when the content was redacted by secret detection.
         #[serde(default)]
         redacted: bool,
+        /// Optional structured state persisted with the result. Stateful
+        /// tools use this to reconstruct their state on the active branch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<Value>,
     },
     /// A compaction summary inserted in place of archived turns
     /// (PLAN §5.3, Phase 9.5). The removed turns live in the
@@ -240,6 +244,7 @@ mod tests {
                     content: "contents".into(),
                     is_error: false,
                     redacted: false,
+                    details: None,
                 },
             ],
         );

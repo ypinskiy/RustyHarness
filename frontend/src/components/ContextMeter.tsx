@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 export interface ContextBreakdown {
-  system: number;
-  history: number;
-  skills: number;
-  attachments: number;
+  system: number | null;
+  history: number | null;
+  skills: number | null;
+  attachments: number | null;
 }
 
 /** Header context meter with an accessible, dismissible breakdown. */
@@ -26,6 +26,7 @@ export default function ContextMeter({
   const percent = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
   const format = (n: number): string =>
     n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : `${n}`;
+  const formatBreakdown = (n: number | null): string => (n === null ? "—" : format(n));
   const color = percent >= 90 ? "text-danger" : percent >= 75 ? "text-warning " : "";
 
   useEffect(() => {
@@ -81,19 +82,19 @@ export default function ContextMeter({
           <ul className="space-y-1">
             <li className="flex justify-between">
               <span>System prompt</span>
-              <span className="font-mono">{format(breakdown.system)}</span>
+              <span className="font-mono">{formatBreakdown(breakdown.system)}</span>
             </li>
             <li className="flex justify-between">
               <span>History</span>
-              <span className="font-mono">{format(breakdown.history)}</span>
+              <span className="font-mono">{formatBreakdown(breakdown.history)}</span>
             </li>
             <li className="flex justify-between">
               <span>Skills &amp; context</span>
-              <span className="font-mono">{format(breakdown.skills)}</span>
+              <span className="font-mono">{formatBreakdown(breakdown.skills)}</span>
             </li>
             <li className="flex justify-between">
               <span>Attachments</span>
-              <span className="font-mono">{format(breakdown.attachments)}</span>
+              <span className="font-mono">{formatBreakdown(breakdown.attachments)}</span>
             </li>
           </ul>
         </div>

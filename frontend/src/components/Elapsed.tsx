@@ -16,6 +16,7 @@ export default function Elapsed({
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (durationMs != null || !startedAt) return;
+    setNow(Date.now());
     const interval = setInterval(() => setNow(Date.now()), 200);
     return () => clearInterval(interval);
   }, [durationMs, startedAt]);

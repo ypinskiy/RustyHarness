@@ -18,6 +18,7 @@ pub mod loop_;
 pub mod model;
 pub mod prompt;
 pub mod secrets;
+pub mod todo;
 pub mod tokenizer;
 pub mod tool;
 
@@ -37,6 +38,7 @@ pub use model::{Block, Message, MessageRole, ToolCallStatus};
 pub use prompt::{
     PromptSources, build_system_prompt, estimate_tokens, estimate_tokens_with, load_prompt_sources,
 };
+pub use todo::{TodoItem, TodoPriority, TodoStatus};
 pub use tokenizer::{TokenizerKind, estimate_text_tokens};
 pub use tool::{
     LoadSkillTool, SkillProvider, SkillsProvider, Tool, ToolContext, ToolOutput, ToolRegistry,

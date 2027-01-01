@@ -244,7 +244,7 @@ impl AskUserHandler for FrontendAskUser {
 pub enum CompactionOutcome {
     Compacted {
         new_history: Vec<Message>,
-        archive: Vec<Message>,
+        archive_batch: store::ArchiveBatch,
         summary: String,
         model: String,
         tokens_before: usize,
@@ -374,7 +374,7 @@ pub async fn attempt_compaction(
     if let Some(previous) = plan.previous_block {
         new_history.push(previous);
     }
-    new_history.push(Message::new(
+    let compaction_message = Message::new(
         harness_core::MessageRole::Assistant,
         vec![harness_core::Block::Compaction {
             text: text.clone(),
@@ -389,7 +389,12 @@ pub async fn attempt_compaction(
             finished_at: Some(now),
             duration_ms: Some(duration_ms),
         }],
-    ));
+    );
+    let archive_batch = store::ArchiveBatch {
+        compaction_message_id: compaction_message.id.clone(),
+        messages: plan.archive.clone(),
+    };
+    new_history.push(compaction_message);
     let keep_len = plan.keep.len();
     new_history.extend(plan.keep);
     let tokens_after = harness_core::estimate_tokens_with(&new_history, tokenizer);
@@ -402,7 +407,7 @@ pub async fn attempt_compaction(
     }
     CompactionOutcome::Compacted {
         new_history,
-        archive: plan.archive,
+        archive_batch,
         summary: text,
         model: compact_model,
         tokens_before,
@@ -419,7 +424,7 @@ pub struct CompactionHookImpl {
     backend: Arc<Backend>,
     provider_id: String,
     model: String,
-    archive_sink: Arc<std::sync::Mutex<Vec<Message>>>,
+    archive_sink: Arc<std::sync::Mutex<Vec<store::ArchiveBatch>>>,
     in_flight: std::sync::atomic::AtomicBool,
 }
 
@@ -449,10 +454,10 @@ impl harness_core::hooks::CompactionHook for CompactionHookImpl {
         match outcome {
             CompactionOutcome::Compacted {
                 new_history,
-                archive,
+                archive_batch,
                 ..
             } => {
-                self.archive_sink.lock().unwrap().extend(archive);
+                self.archive_sink.lock().unwrap().push(archive_batch);
                 *messages = new_history;
                 *self.backend.last_compaction_error.lock().unwrap() = None;
                 harness_core::hooks::CompactionAction::Compacted
@@ -698,6 +703,28 @@ impl Drop for RunGuard {
     }
 }
 
+fn todo_state_for_session(
+    session: &store::Session,
+    history: &[Message],
+) -> Vec<harness_core::TodoItem> {
+    // Todo snapshots live in tool-result details. Include archived
+    // messages so compaction cannot reset the active branch's list.
+    let archived = if session.archived_messages.is_empty() {
+        session
+            .archive_batches
+            .iter()
+            .flat_map(|batch| batch.messages.iter().cloned())
+            .collect::<Vec<_>>()
+    } else {
+        session.archived_messages.clone()
+    };
+    let messages = archived
+        .into_iter()
+        .chain(history.iter().cloned())
+        .collect::<Vec<_>>();
+    harness_core::todo::state_from_messages(&messages)
+}
+
 /// Run one turn (plus any queued follow-ups in order) for a
 /// session, streaming events and persisting after each turn.
 /// Cancellation stops at the next safe point; what streamed so
@@ -780,7 +807,7 @@ pub async fn run_turn_task(
             .build_registry_with_policies(&workspace_policies),
     );
 
-    let archive_sink: Arc<std::sync::Mutex<Vec<Message>>> =
+    let archive_sink: Arc<std::sync::Mutex<Vec<store::ArchiveBatch>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut pending_text: VecDeque<harness_core::hooks::SteerMessage> = VecDeque::new();
     pending_text.push_back(harness_core::hooks::SteerMessage { text, attachments });
@@ -814,6 +841,7 @@ pub async fn run_turn_task(
             in_flight: std::sync::atomic::AtomicBool::new(false),
         });
         let mut input = TurnInput::new(user_text, model.clone());
+        input.todo_items = Some(todo_state_for_session(&session, &history));
         input.attachments = attachments;
         input.thinking = parse_thinking(&thinking);
         input.tokenizer = harness_core::TokenizerKind::from_setting(&general.tokenizer, &model);
@@ -845,9 +873,13 @@ pub async fn run_turn_task(
         )
         .await;
         // Persist what streamed so far, whatever the outcome.
-        session
-            .archived_messages
-            .extend(archive_sink.lock().unwrap().drain(..));
+        let archive_batches = archive_sink.lock().unwrap().drain(..).collect::<Vec<_>>();
+        for batch in &archive_batches {
+            session
+                .archived_messages
+                .extend(batch.messages.iter().cloned());
+        }
+        session.archive_batches.extend(archive_batches);
         session.messages = history.clone();
         if let Ok(outcome) = outcome {
             session.record_turn(&outcome.stats);
@@ -879,6 +911,61 @@ mod tests {
             args,
             side_effects: SideEffects::Mutating,
         }
+    }
+
+    #[test]
+    fn todo_state_includes_archived_messages() {
+        let mut session = store::Session::new(Uuid::new_v4());
+        let archived = harness_core::todo::execute_todo(
+            &serde_json::json!({
+                "action": "write",
+                "todos": [{"id": "archived", "content": "before compaction"}]
+            }),
+            &[],
+        );
+        session.archived_messages = vec![harness_core::Message::new(
+            harness_core::MessageRole::Tool,
+            vec![harness_core::Block::ToolResult {
+                tool_call_id: "archived-call".to_string(),
+                tool: "todo".to_string(),
+                content: archived.content,
+                is_error: false,
+                redacted: false,
+                details: archived.details,
+            }],
+        )];
+        assert_eq!(
+            todo_state_for_session(&session, &[]),
+            vec![harness_core::TodoItem {
+                id: "archived".to_string(),
+                content: "before compaction".to_string(),
+                status: harness_core::TodoStatus::Pending,
+                priority: harness_core::TodoPriority::Medium,
+            }]
+        );
+
+        let current = harness_core::todo::execute_todo(
+            &serde_json::json!({
+                "action": "write",
+                "todos": [{"id": "current", "content": "after compaction"}]
+            }),
+            &[],
+        );
+        let current_message = harness_core::Message::new(
+            harness_core::MessageRole::Tool,
+            vec![harness_core::Block::ToolResult {
+                tool_call_id: "current-call".to_string(),
+                tool: "todo".to_string(),
+                content: current.content,
+                is_error: false,
+                redacted: false,
+                details: current.details,
+            }],
+        );
+        assert_eq!(
+            todo_state_for_session(&session, &[current_message])[0].id,
+            "current"
+        );
     }
 
     #[test]

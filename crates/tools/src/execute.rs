@@ -260,6 +260,7 @@ impl Tool for SubprocessTool {
                         .get("is_error")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    details: value.get("details").cloned(),
                 }),
                 None => Err(ToolError::BadOutput {
                     name,

@@ -21,10 +21,11 @@ export default function ApprovalCard({
   onAnswer: (id: string, decision: "once" | "session" | "deny") => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [requestedAt] = useState(() => new Date().toISOString());
+  const [requestedAt, setRequestedAt] = useState(() => new Date().toISOString());
   useEffect(() => {
     // Reset per new prompt.
     setOpen(false);
+    setRequestedAt(new Date().toISOString());
   }, [prompt.id]);
   return (
     <section

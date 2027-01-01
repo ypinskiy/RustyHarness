@@ -180,9 +180,12 @@ impl GitRepo for Git2Repo {
         opts.pathspec(file)?;
         let diff = if staged {
             let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-            match head {
-                Some(tree) => repo.diff_tree_to_index(Some(&tree), None, Some(&mut opts))?,
-                None => repo.diff_index_to_workdir(None, Some(&mut opts))?,
+            if let Some(tree) = head {
+                repo.diff_tree_to_index(Some(&tree), None, Some(&mut opts))?
+            } else {
+                let empty_tree_id = repo.treebuilder(None)?.write()?;
+                let empty_tree = repo.find_tree(empty_tree_id)?;
+                repo.diff_tree_to_index(Some(&empty_tree), None, Some(&mut opts))?
             }
         } else {
             repo.diff_index_to_workdir(None, Some(&mut opts))?
@@ -297,6 +300,20 @@ mod tests {
         assert!(diff.contains("-line2"), "{diff}");
         assert!(diff.contains("+changed"), "{diff}");
         assert!(git.diff(&path, "missing.txt", false).is_err());
+    }
+
+    #[test]
+    fn staged_diff_without_head_includes_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let path = dir.path().join("new.txt");
+        std::fs::write(&path, "new content\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("new.txt")).unwrap();
+        index.write().unwrap();
+
+        let diff = Git2Repo::new().diff(dir.path(), "new.txt", true).unwrap();
+        assert!(diff.contains("+new content"), "{diff}");
     }
 
     #[test]

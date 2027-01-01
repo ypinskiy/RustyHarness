@@ -35,7 +35,7 @@ pub fn run() {
         eprintln!("rustyharness: global data directory unavailable; logging disabled");
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let backend =
@@ -60,6 +60,11 @@ pub fn run() {
                         .general
                         .output_truncation_cap,
                 );
+                backend_for_tools
+                    .mcp_health
+                    .lock()
+                    .unwrap()
+                    .clone_from(&loaded.mcp_health);
                 *backend_for_tools.tools.lock().unwrap() = loaded;
             });
             if let Some(last) = backend.workspaces.lock().unwrap().last_opened().cloned() {
@@ -130,8 +135,17 @@ pub fn run() {
             commands::git_diff,
             commands::undo_last_turn,
             commands::count_tokens,
+            commands::context_usage,
             commands::context_window,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running rustyharness");
+        .build(tauri::generate_context!())
+        .expect("error while building rustyharness");
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit)
+            && let Some(backend) = app.try_state::<Arc<Backend>>()
+        {
+            let backend = backend.inner().clone();
+            tauri::async_runtime::block_on(backend.shutdown_mcp());
+        }
+    });
 }

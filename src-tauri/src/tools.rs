@@ -40,6 +40,8 @@ pub struct ToolState {
     pub missing_builtins: Vec<ToolView>,
     /// Source used to rediscover deleted built-ins while Settings is open.
     pub builtin_source: Option<PathBuf>,
+    /// Launch-time MCP health by server id.
+    pub mcp_health: std::collections::HashMap<String, bool>,
 }
 
 impl ToolState {
@@ -269,6 +271,7 @@ pub async fn load(
         && let Ok(configs) = mcp::parse_config(text)
     {
         for (id, config) in &configs {
+            state.mcp_health.insert(id.clone(), false);
             if !config.enabled {
                 continue;
             }
@@ -278,9 +281,11 @@ pub async fn load(
                 }
                 Ok(client) => match client.list_tools().await {
                     Err(err) => {
+                        client.shutdown().await;
                         state.errors.push(format!("MCP server {id}: {err}"));
                     }
                     Ok(definitions) => {
+                        state.mcp_health.insert(id.clone(), true);
                         let version = client.server_info().version.clone();
                         for definition in definitions {
                             state.mcp_tools.push(McpToolSpec {
@@ -335,5 +340,18 @@ mod tests {
         assert!(state.disabled.contains("shell"));
         set_enabled(root.path(), &mut state, "shell", true);
         assert!(!state.disabled.contains("shell"));
+    }
+
+    #[tokio::test]
+    async fn load_records_failed_mcp_health() {
+        let root = tempfile::tempdir().unwrap();
+        let config = r#"
+            [mcp.servers.bad]
+            transport = "stdio"
+            command = "definitely-not-a-real-mcp-server-xyz"
+            enabled = true
+        "#;
+        let state = load(root.path(), None, Some(config)).await;
+        assert_eq!(state.mcp_health.get("bad"), Some(&false));
     }
 }

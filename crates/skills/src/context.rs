@@ -69,13 +69,17 @@ pub fn load_context_with_extensions(
     extension_roots: &[(String, PathBuf)],
 ) -> ContextReport {
     let mut by_name: Vec<ContextFile> = Vec::new();
-    let mut roots: Vec<(PathBuf, ContextSource)> = vec![
-        (global_dir.join("context"), ContextSource::Global),
-        (
-            workspace_root.join(".rustyharness").join("context"),
-            ContextSource::Project,
-        ),
-    ];
+    let mut roots: Vec<(PathBuf, ContextSource)> = Vec::new();
+    if let Ok(dir) = crate::paths::confined_path(global_dir, Path::new("context"), true) {
+        roots.push((dir, ContextSource::Global));
+    }
+    if let Ok(dir) = crate::paths::confined_path(
+        workspace_root,
+        Path::new(".rustyharness").join("context").as_path(),
+        true,
+    ) {
+        roots.push((dir, ContextSource::Project));
+    }
     for (id, dir) in extension_roots {
         roots.push((dir.clone(), ContextSource::Extension(id.clone())));
     }
@@ -90,11 +94,20 @@ pub fn load_context_with_extensions(
                 .unwrap_or_default()
                 .to_string();
             if let Some(existing) = by_name.iter_mut().find(|f| f.name == name) {
-                *existing = ContextFile {
-                    name,
-                    content,
-                    source: source.clone(),
-                };
+                let should_replace = matches!(
+                    (&existing.source, &source),
+                    (
+                        ContextSource::Extension(_),
+                        ContextSource::Global | ContextSource::Project,
+                    ) | (ContextSource::Global, ContextSource::Project)
+                );
+                if should_replace {
+                    *existing = ContextFile {
+                        name,
+                        content,
+                        source: source.clone(),
+                    };
+                }
             } else {
                 by_name.push(ContextFile {
                     name,
@@ -120,14 +133,25 @@ pub fn load_context_with_extensions(
 }
 
 fn context_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(root_metadata) = std::fs::symlink_metadata(dir) else {
+        return Vec::new();
+    };
+    if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+        return Vec::new();
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            if kind.is_symlink() || !kind.is_file() {
+                return None;
+            }
+            let path = entry.path();
             path.extension()
                 .is_some_and(|ext| ext == "md" || ext == "txt")
+                .then_some(path)
         })
         .collect();
     files.sort();
@@ -185,5 +209,68 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let report = load_context(root.path(), root.path(), 100);
         assert_eq!(report, ContextReport::default());
+    }
+
+    #[test]
+    fn extension_context_does_not_override_user_files() {
+        let root = tempfile::tempdir().unwrap();
+        let global = root.path().join("global");
+        let workspace = root.path().join("workspace");
+        let extension = root.path().join("extension");
+        write(&global.join("context"), "shared.md", "global");
+        write(
+            &workspace.join(".rustyharness").join("context"),
+            "shared.md",
+            "project",
+        );
+        write(&extension.join("context"), "shared.md", "extension");
+        write(
+            &extension.join("context"),
+            "extension-only.md",
+            "extension only",
+        );
+        let report = load_context_with_extensions(
+            &global,
+            &workspace,
+            10_000,
+            &[("demo".to_string(), extension.join("context"))],
+        );
+        let shared = report
+            .files
+            .iter()
+            .find(|file| file.name == "shared.md")
+            .unwrap();
+        assert_eq!(shared.content, "project");
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|file| file.name == "extension-only.md")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_context_files_are_not_read() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let global = root.path().join("global");
+        let workspace = root.path().join("workspace");
+        let outside = tempfile::tempdir().unwrap();
+        write(
+            &workspace.join(".rustyharness").join("context"),
+            "safe.md",
+            "safe",
+        );
+        std::fs::write(outside.path().join("secret.md"), "secret").unwrap();
+        symlink(
+            outside.path().join("secret.md"),
+            workspace.join(".rustyharness/context/link.md"),
+        )
+        .unwrap();
+        let report = load_context(&global, &workspace, 10_000);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].content, "safe");
     }
 }

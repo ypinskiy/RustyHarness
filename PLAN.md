@@ -433,10 +433,20 @@ subprocess executor (§4.9).
   (persisted; changes take effect on the next run). Global and
   per-workspace enabled/auto-approve overrides are shown with inherit
   options, and deleted built-ins remain visible for explicit restore.
-- **Internal exceptions:** `load_skill` and `ask_user` stay
-  harness-internal Rust tools because they use in-memory registries or
-  UI channels; they are not folders and cannot be edited. All file/shell
-  tools are folders.
+- **Internal exceptions:** `load_skill`, `ask_user`, and `todo` stay
+  harness-internal Rust tools because they use in-memory registries, UI
+  channels, or session-branch state; they are not folders and cannot be
+  edited. All file/shell tools are folders.
+- **Session todo tool:** `todo` ports Pi's `extensions/todo.ts` interface:
+  `action: "read"` returns the current list and `action: "write"` replaces
+  the complete array. Items have stable unique IDs, content, status
+  (`pending`, `in_progress`, `completed`, `cancelled`), and priority
+  (`low`, `medium`, `high`), with defaults `pending`/`medium`. Writes are
+  limited to 100 items and reject duplicate IDs before changing state.
+  Snapshots are stored in todo tool-result `details` and reconstructed
+  from the active session branch, including archived messages after
+  compaction, so reloads and forks retain the correct list. This is
+  session state, not the workspace's `.rustyharness/TODO.md` file.
 
 ### 3.17 Harness-managed project files: TODO.md, SCRATCH.md, PROJECT.md
 
@@ -448,7 +458,8 @@ clobber a user's own root-level files:
   Markdown checkboxes. Shown in the UI in real time (file watcher)
   with **completed steps struck through**. The agent checks steps off
   and adds/removes them as it works; the file, not the transcript, is
-  the source of truth.
+  the source of truth. This project file is distinct from the
+  session-branch `todo` tool described in §3.16.
 - `<workspace>/.rustyharness/SCRATCH.md` — the agent's working memory:
   findings from web searches and tool calls it wants to keep in context.
   The harness injects it into the system prompt each turn (size-capped
@@ -628,8 +639,8 @@ built-in editor.
 Before a tool result reaches the model, the harness scans it for key/
 token patterns (`sk-…` keys, `Bearer …`, `*_KEY=` / `*_TOKEN=`
 assignments, private-key blocks). Matched values are replaced with
-`[REDACTED]` in the result sent to the model **and** in what is
-persisted/shown, so secrets never leak into exports. The result card
+`[REDACTED]` in the result sent to the model, its structured details,
+and what is persisted/shown, so secrets never leak into exports. The result card
 gets a **red border and a "Possible secret detected — redacted"
 ** badge, and the agent is told a redaction happened so it doesn't
 retry the same call in a loop. Detection is on by default (Settings
@@ -882,6 +893,11 @@ later.
   the later one is rejected and reported; the model never sees two
   tools with the same name. (In practice this is how a user shadows a
   built-in: edit or replace its folder.)
+- **Internal tools:** `todo` is also injected directly into provider
+  requests by the agent loop. It is sequential, does not execute a
+  subprocess, and does not trigger filesystem approvals, checkpoints,
+  diagnostics, or mutation counters. Its snapshots persist in tool-result
+  details for session-branch reconstruction.
 - **Execution protocol (§5.5):** the harness spawns the executable
   with the workspace as cwd, writes the tool-call arguments as JSON on
   stdin, and reads the result from stdout — JSON
@@ -1080,7 +1096,9 @@ Protocol: harness → tool is the argument JSON object on stdin; tool →
 harness is stdout JSON `{ "content": "…", "is_error": false }` or plain
 text. The tool sees the workspace as its working directory and the
 `RUSTYHARNESS_WORKSPACE` / `RUSTYHARNESS_TOOL_ID` environment variables.
-A sample tool ships in `docs/examples/tools/`.
+A sample tool ships in `docs/examples/tools/`. The internal `todo` tool
+is not a seeded folder; its Pi-compatible schema and implementation live
+in `crates/harness-core/src/todo.rs`.
 
 ### 5.6 MCP server configuration
 
@@ -1229,3 +1247,139 @@ The Phase 0 decision gates have been resolved and recorded in
 - Live provider and GUI QA remains a release checklist item; automated
   tests do not replace testing against real endpoints and the desktop
   shell.
+
+## 10. Code review (current pass)
+
+This section preserves the original static review of the Rust backend,
+Tauri command layer, and React/TypeScript frontend for traceability. The
+bug-fix pass subsequently remediated all 12 findings below. Automated
+checks pass (`cargo fmt`, `cargo clippy -D warnings`,
+`cargo test --workspace`, frontend tests/lint/build); live provider/GUI
+QA remains a manual release step.
+
+### Remediation status
+
+| Original finding | Current state |
+|---|---|
+| 1. Workspace routing | Fixed: `send_message` uses the explicit workspace/session target. |
+| 2. Symlink confinement | Fixed: discovery/project paths and recursive grep reject escapes. |
+| 3. Incomplete streamed calls | Fixed: malformed calls produce protocol errors. |
+| 4. Checkpoint/mutation timing | Fixed: validation/approval precedes checkpoints; failures are not counted as mutations. |
+| 5. `ask_user` transcript/schema | Fixed: calls are persisted and arguments validated. |
+| 6. Session fork archives/stats | Fixed: forks retain only prefix archives and transcript statistics. |
+| 7. MCP lifecycle/health/context | Fixed: health is recorded, stdio children are cleaned up, and workspace context is passed. |
+| 8. Context precedence/overflow | Fixed: user/project precedence and overflow reporting are preserved. |
+| 9. Provider completion/transport | Fixed: incomplete finishes are surfaced, timeouts are configured, and usage options are compatibility-aware. |
+| 10. Smaller correctness issues | Fixed: empty reads, initial staged diffs, checkpoint deletion, and approval timers. |
+| 11. Sensitive configuration | Fixed: IPC values are redacted/merged safely, credentials are deleted, and temp files are restricted first. |
+| 12. Stale frontend state/context meter | Fixed: run/selection guards, transcript rebuilds, session replacement, staged-file routing, and a backend context breakdown are used. |
+
+### Original bugs and risks, in priority order (remediated)
+
+1. **Critical — workspace routing in `send_message`.**
+   `src-tauri/src/commands.rs` loads the session using
+   `backend.active.workspace_id`, but `select_workspace` never sets that
+   field and the frontend does not pass a workspace ID. The field is only
+   set for an active run and cleared afterward. A fresh launch or a send
+   after cancellation can therefore return `no workspace selected`, and
+   workspace selection is not a reliable routing input.
+2. **High — workspace confinement can be bypassed through symlinks.**
+   Project-file seeding/reading and context/skill discovery use raw paths
+   and `read_to_string`/`write` without canonical no-follow checks
+   (`crates/skills/src/project.rs`, `context.rs`, and `skill.rs`). The
+   built-in `grep` also recurses through `Path::is_dir()` without checking
+   each entry with `symlink_metadata` (`builtin-tools/src/bin/grep.rs`).
+   A crafted workspace can read outside files into prompt/tool output or
+   make project-file seeding write through a symlink.
+3. **High — incomplete streamed tool calls are silently discarded.**
+   `ToolCallAccumulator::finish` filters out calls missing an ID or name
+   (`crates/provider/src/chunk.rs`). The loop then treats an empty call
+   list as a normal final response, or executes only the complete subset,
+   instead of returning a structured tool/protocol error
+   (`crates/harness-core/src/loop_.rs`).
+4. **Medium — checkpoint and mutation accounting happen at the wrong
+   time.** The checkpoint hook runs before argument validation and
+   approval, so denied/invalid calls can create checkpoints. Failed
+   mutating calls also unconditionally set `mutated_any`,
+   `batch_mutated`, and `stats.mutations`, causing inaccurate stats and
+   unnecessary verification/diagnostics work.
+5. **Medium — `ask_user` is not represented as a tool call in the
+   transcript.** Its branch records only the answer as a `ToolResult`; it
+   never opens a `ToolCall` block or persists the question. Arguments are
+   also not validated against the advertised schema.
+6. **Medium — session forks are not point-in-time and lose statistics.**
+   `Session::fork` clones *all* archived messages whenever the kept prefix
+   contains any compaction block, including archives from later
+   compactions, and resets `stats`/`turns` to empty despite retaining the
+   transcript (`crates/store/src/session.rs`).
+7. **Medium — MCP lifecycle and status are incomplete.** The Tauri loader
+   never populates `Backend.mcp_health`, so the MCP UI can report healthy
+   servers as unhealthy. Stdio clients do not use `kill_on_drop`, and the
+   app never calls `shutdown`; failed handshakes or shutdown can leak
+   server processes. Stdio MCP tools also do not receive the workspace
+   cwd/environment through `ToolContext`.
+8. **Medium — context precedence and overflow reporting are wrong.**
+   Extension context roots are processed after global/project roots and
+   unconditionally replace same-named entries, contrary to the documented
+   user/project precedence. `ContextReport.overflow` is discarded when
+   prompt sources are built, so overflow is not surfaced to the user.
+9. **Medium — provider completion and transport handling need hardening.**
+   `FinishReason::Length` and `ContentFilter` are treated like ordinary
+   final responses, with no truncation/filter warning. The provider
+   client has no HTTP timeout, and every request unconditionally includes
+   OpenAI-specific `stream_options.include_usage`, which can reduce
+   compatibility with other OpenAI-compatible servers.
+10. **Smaller confirmed correctness issues.** Reading an empty file with
+    the built-in `read` tool returns an invalid-range error; staged diffs
+    in a repository with no HEAD use the wrong diff direction; deleting a
+    session leaves its checkpoints behind; and `ApprovalCard` does not
+    reset its waiting timestamp when the prompt ID changes.
+11. **Security-sensitive configuration is exposed or retained.**
+    Provider custom headers and MCP environment/header values are
+    serialized back to the frontend verbatim, so credentials placed in
+    those fields are not masked. Deleting a provider also leaves its
+    keyring credential behind. Fallback-config permissions are applied
+    only after the temporary file has been written.
+12. **Frontend state can become stale.** Automatic compaction reloads the
+    session but not the stream state, old run channels have no run ID
+    check, and deleting the current session does not select a replacement.
+    The context meter also omits system-prompt/tool-argument/compaction
+    costs and hard-codes its breakdown values to zero.
+
+### Original optimization ideas (audit history; some are now implemented)
+
+- Pass an explicit workspace/run ID through IPC and ignore stale stream
+  events; add command-level integration tests for first send, workspace
+  switching, cancellation, and session deletion.
+- Use canonical, no-follow path handling for every workspace read/write,
+  reject symlink escapes in recursive tools, and kill process groups (or
+  use platform job objects) on timeout/cancellation.
+- Preserve raw tool-call arguments and return errors for incomplete or
+  malformed calls; surface `length` and content-filter finish reasons.
+- Add configurable provider connect/read/idle timeouts and make usage
+  options provider-specific rather than unconditional.
+- Make session persistence incremental and use unique temporary files;
+  index session search instead of serializing every transcript on each
+  query. Virtualize long transcripts/file trees and debounce the `@`
+  picker.
+- Mask sensitive headers/environment values in IPC and logs, delete
+  credentials with their provider, and create sensitive temp files with
+  restrictive permissions from the outset.
+- Add focus trapping/restoration for Settings and context popovers,
+  keyboard navigation for the file picker, live-region announcements for
+  streaming/status, and a disabled thinking control for non-reasoning
+  models.
+
+### Feature opportunities
+
+- Add sandboxed tool execution and per-workspace tool policy presets.
+- Add native Anthropic/Gemini provider implementations behind the existing
+  provider trait, plus vision/image attachments when capabilities allow.
+- Add SQLite/indexed session storage and full-text search for very large
+  histories, and associate compaction archives with individual fork
+  points.
+- Add live MCP/tool refresh without restart, commit/stash/checkout Git
+  actions, custom compaction prompt templates, and per-workspace secret
+  allowlists.
+- Add WASM-component tools behind the existing registry protocol as a
+  future sandboxed alternative to subprocess tools.

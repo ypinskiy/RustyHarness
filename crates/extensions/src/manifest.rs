@@ -36,31 +36,64 @@ pub struct Contributions {
     pub tools: Vec<ExtensionTool>,
 }
 
+fn contribution_roots(extension_dir: &Path, configured: &[String], default: &str) -> Vec<PathBuf> {
+    let dirs = if configured.is_empty() {
+        vec![default.to_string()]
+    } else {
+        configured.to_vec()
+    };
+    let Ok(extension_root) = extension_dir.canonicalize() else {
+        return Vec::new();
+    };
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let relative = Path::new(&dir);
+            if relative.is_absolute()
+                || relative.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+            {
+                return None;
+            }
+            let candidate = extension_root.join(relative);
+            match candidate.canonicalize() {
+                Ok(canonical) if canonical.starts_with(&extension_root) => Some(canonical),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let mut ancestor = candidate.as_path();
+                    loop {
+                        match ancestor.canonicalize() {
+                            Ok(path) => {
+                                return (path.starts_with(&extension_root)).then_some(candidate);
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                ancestor = ancestor.parent()?;
+                            }
+                            Err(_) => return None,
+                        }
+                    }
+                }
+                Ok(_) | Err(_) => None,
+            }
+        })
+        .collect()
+}
+
 impl Contributions {
     /// Skill roots for this extension (defaults to `skills/`).
     #[must_use]
     pub fn skill_roots(&self, extension_dir: &Path) -> Vec<PathBuf> {
-        let dirs = if self.skills.is_empty() {
-            vec!["skills".to_string()]
-        } else {
-            self.skills.clone()
-        };
-        dirs.into_iter()
-            .map(|dir| extension_dir.join(dir))
-            .collect()
+        contribution_roots(extension_dir, &self.skills, "skills")
     }
 
     /// Context roots for this extension (defaults to `context/`).
     #[must_use]
     pub fn context_roots(&self, extension_dir: &Path) -> Vec<PathBuf> {
-        let dirs = if self.context.is_empty() {
-            vec!["context".to_string()]
-        } else {
-            self.context.clone()
-        };
-        dirs.into_iter()
-            .map(|dir| extension_dir.join(dir))
-            .collect()
+        contribution_roots(extension_dir, &self.context, "context")
     }
 }
 

@@ -22,6 +22,7 @@ pub use error::StoreError;
 pub use export::{export_json, export_jsonl, export_markdown, format_timestamp};
 pub use paths::{GlobalPaths, WorkspacePaths};
 pub use session::{
-    ResumeWarning, SCHEMA_VERSION, Session, SessionStats, SessionStore, TurnRecord, resume_warnings,
+    ArchiveBatch, ResumeWarning, SCHEMA_VERSION, Session, SessionStats, SessionStore, TurnRecord,
+    resume_warnings,
 };
 pub use workspaces::{WorkspaceEntry, WorkspaceRegistry, WorkspaceToolPolicy};

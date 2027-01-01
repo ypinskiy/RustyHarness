@@ -17,6 +17,9 @@ fn main() {
         let content = std::fs::read_to_string(&full)
             .map_err(|e| format!("cannot read {}: {e}", args.path))?;
         let lines: Vec<&str> = content.lines().collect();
+        if lines.is_empty() && args.start_line.is_none() && args.end_line.is_none() {
+            return Ok((String::new(), false));
+        }
         let start = args.start_line.unwrap_or(1);
         let end = args.end_line.unwrap_or(lines.len());
         if start == 0 || start > lines.len() || end < start || end > lines.len() {

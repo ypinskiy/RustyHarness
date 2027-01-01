@@ -84,12 +84,18 @@ fn collect(
         let name = path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
 
-        if path.is_dir() {
+        if metadata.is_dir() {
             if !name || path.file_name().is_some_and(|n| n == ".git") {
                 collect(root, &path, regex, hits, max);
             }
-        } else if path.is_file() && !name {
+        } else if metadata.is_file() && !name {
             search_file(root, &path, regex, hits, max);
         }
     }

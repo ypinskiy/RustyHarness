@@ -349,9 +349,14 @@ pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), StoreError> {
         detail: e.to_string(),
     })?;
     let temp = path.with_extension("toml.tmp");
+    // Create/truncate the temp file before writing any secret, then apply
+    // permissions/ACL while it is still empty. This avoids a window where
+    // fallback credentials are readable with default permissions.
+    std::fs::write(&temp, "")
+        .map_err(|source| StoreError::io("creating config temp file", source))?;
+    restrict_sensitive_config_permissions(&temp, config)?;
     std::fs::write(&temp, text)
         .map_err(|source| StoreError::io("writing config temp file", source))?;
-    restrict_sensitive_config_permissions(&temp, config)?;
     std::fs::rename(&temp, path)
         .map_err(|source| StoreError::io("replacing config file", source))?;
     Ok(())
@@ -582,6 +587,28 @@ mod tests {
             load_config(&root.path().join("config.toml")).unwrap(),
             AppConfig::default()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sensitive_config_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let mut config = AppConfig::default();
+        config.providers.push(ProviderConfig {
+            id: "p1".into(),
+            name: "P1".into(),
+            base_url: None,
+            default_model: None,
+            headers: BTreeMap::new(),
+            thinking_style: None,
+            api_key_fallback: Some("secret".into()),
+        });
+        save_config(&path, &config).unwrap();
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

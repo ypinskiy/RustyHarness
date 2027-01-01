@@ -199,6 +199,22 @@ impl Backend {
     /// (Re)start the skills/context/project-file watcher for a
     /// workspace, emitting `loaded-change` events as the user
     /// or agent edits files.
+    /// Best-effort shutdown of every stdio/HTTP MCP client. Stdio
+    /// managers also kill their children on drop as a fallback.
+    pub async fn shutdown_mcp(&self) {
+        let clients = self
+            .tools
+            .lock()
+            .unwrap()
+            .mcp_tools
+            .iter()
+            .map(|spec| spec.client.clone())
+            .collect::<Vec<_>>();
+        for client in clients {
+            client.shutdown().await;
+        }
+    }
+
     pub fn restart_watcher(&self, app: &tauri::AppHandle, workspace_root: &std::path::Path) {
         use tauri::Emitter;
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);

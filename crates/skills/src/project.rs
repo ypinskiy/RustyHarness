@@ -32,7 +32,7 @@ pub struct ProjectSeedReport {
 ///
 /// Returns an I/O error when a file cannot be written.
 pub fn seed_project_files(workspace_root: &Path) -> std::io::Result<ProjectSeedReport> {
-    let dir = workspace_root.join(".rustyharness");
+    let dir = crate::paths::confined_path(workspace_root, Path::new(".rustyharness"), true)?;
     std::fs::create_dir_all(&dir)?;
     let mut report = ProjectSeedReport::default();
     for (name, template) in [
@@ -40,7 +40,7 @@ pub fn seed_project_files(workspace_root: &Path) -> std::io::Result<ProjectSeedR
         ("SCRATCH.md", SCRATCH_TEMPLATE),
         ("PROJECT.md", PROJECT_TEMPLATE),
     ] {
-        let path = dir.join(name);
+        let path = crate::paths::confined_path(&dir, Path::new(name), true)?;
         if path.exists() {
             report.existing.push(name.to_string());
         } else {
@@ -54,7 +54,7 @@ pub fn seed_project_files(workspace_root: &Path) -> std::io::Result<ProjectSeedR
             report.created.push(name.to_string());
         }
     }
-    let gitignore = dir.join(".gitignore");
+    let gitignore = crate::paths::confined_path(&dir, Path::new(".gitignore"), true)?;
     if !gitignore.exists() {
         std::fs::write(&gitignore, HARNESS_FILES.join("\n") + "\n")?;
     }
@@ -65,11 +65,16 @@ pub fn seed_project_files(workspace_root: &Path) -> std::io::Result<ProjectSeedR
 /// Missing files yield `None` (seeding may not have run yet).
 #[must_use]
 pub fn read_project_files(workspace_root: &Path) -> (Option<String>, Option<String>) {
-    let dir = workspace_root.join(".rustyharness");
-    (
-        std::fs::read_to_string(dir.join("PROJECT.md")).ok(),
-        std::fs::read_to_string(dir.join("SCRATCH.md")).ok(),
-    )
+    let read = |name: &str| {
+        crate::paths::confined_path(
+            workspace_root,
+            Path::new(".rustyharness").join(name).as_path(),
+            false,
+        )
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    };
+    (read("PROJECT.md"), read("SCRATCH.md"))
 }
 
 /// Whether a mutating tool call targets one of the three
@@ -273,5 +278,27 @@ mod tests {
         assert!(!is_harness_file(root, &args(".rustyharness/skills/foo.md")));
         assert!(!is_harness_file(root, &args(".rustyharness/OTHER.md")));
         assert!(!is_harness_file(root, &serde_json::json!({})));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_files_reject_symlink_escape() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".rustyharness")).unwrap();
+        std::fs::write(outside.path().join("SCRATCH.md"), "outside").unwrap();
+        symlink(
+            outside.path().join("SCRATCH.md"),
+            root.path().join(".rustyharness/SCRATCH.md"),
+        )
+        .unwrap();
+        assert_eq!(read_project_files(root.path()).1, None);
+
+        let other = tempfile::tempdir().unwrap();
+        symlink(outside.path(), other.path().join(".rustyharness")).unwrap();
+        assert!(seed_project_files(other.path()).is_err());
+        assert!(!outside.path().join("TODO.md").exists());
     }
 }

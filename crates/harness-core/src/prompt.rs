@@ -21,6 +21,8 @@ pub struct PromptSources {
     /// Hand-authored context files, in injection order
     /// (global first, then project; Phase 4 discovery).
     pub context_files: Vec<(String, String)>,
+    /// Context files omitted because the configured byte budget was exceeded.
+    pub context_overflow: Vec<String>,
     /// `activation: always` skills: (name, body).
     pub always_on_skills: Vec<(String, String)>,
     /// Skill catalog for on-demand loading: (name, description).
@@ -40,6 +42,7 @@ impl Default for PromptSources {
     fn default() -> Self {
         Self {
             context_files: Vec::new(),
+            context_overflow: Vec::new(),
             always_on_skills: Vec::new(),
             available_skills: Vec::new(),
             project_file: None,
@@ -117,6 +120,13 @@ pub fn build_system_prompt(sources: &PromptSources) -> String {
             sources.file_cap_chars,
             &mut out,
         );
+    }
+    if !sources.context_overflow.is_empty() {
+        out.push_str("## Context overflow\n\nThe following context files were omitted because the context budget was exceeded:\n");
+        for name in &sources.context_overflow {
+            out.push_str(&format!("- {name}\n"));
+        }
+        out.push('\n');
     }
 
     if let Some(project) = &sources.project_file {
@@ -213,6 +223,7 @@ pub fn load_prompt_sources_with_limits(
             .iter()
             .map(|file| (file.name.clone(), file.content.clone()))
             .collect(),
+        context_overflow: context.overflow,
         always_on_skills: registry.always_on(),
         available_skills: registry
             .catalog()
@@ -304,6 +315,7 @@ mod tests {
     fn prompt_includes_base_duties_and_sources() {
         let sources = PromptSources {
             context_files: vec![("global.md".into(), "global context".into())],
+            context_overflow: Vec::new(),
             always_on_skills: vec![("rust-style".into(), "use rustfmt".into())],
             available_skills: vec![("testing".into(), "write tests".into())],
             project_file: Some("Project overview".into()),
@@ -335,6 +347,19 @@ mod tests {
         );
         assert!(prompt.contains("xxxxxxxxxx\n"), "exactly 10 chars kept");
         assert!(!prompt.contains("xxxxxxxxxxx"), "11th char must be cut");
+    }
+
+    #[test]
+    fn context_overflow_is_retained_and_reported() {
+        let global = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(global.path().join("context")).unwrap();
+        std::fs::write(global.path().join("context/large.md"), "x".repeat(20)).unwrap();
+        let sources = load_prompt_sources_with_limits(global.path(), workspace.path(), 5, 100);
+        assert_eq!(sources.context_overflow, vec!["large.md"]);
+        let prompt = build_system_prompt(&sources);
+        assert!(prompt.contains("## Context overflow"));
+        assert!(prompt.contains("large.md"));
     }
 
     #[test]

@@ -3,7 +3,11 @@
 //! lifting lives in [`crate::run`] and the `store`/`skills`
 //! crates so it stays testable without a Tauri runtime.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use harness_core::{ApprovalDecision, CancellationToken, hooks::StreamEvent};
 use serde::{Deserialize, Serialize};
@@ -17,6 +21,60 @@ use crate::{
 
 fn err<T>(message: impl Into<String>) -> Result<T, String> {
     Err(message.into())
+}
+
+const REDACTED_CONFIG_VALUE: &str = "[REDACTED]";
+
+fn is_sensitive_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    [
+        "auth",
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+        "cookie",
+    ]
+    .iter()
+    .any(|part| key.contains(part))
+}
+
+fn redact_sensitive_map(values: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    values
+        .iter()
+        .map(|(key, value)| {
+            let redacted = is_sensitive_key(key)
+                || value.to_ascii_lowercase().starts_with("bearer ")
+                || harness_core::secrets::detect_and_redact(value).1;
+            (
+                key.clone(),
+                if redacted {
+                    REDACTED_CONFIG_VALUE.to_string()
+                } else {
+                    value.clone()
+                },
+            )
+        })
+        .collect()
+}
+
+fn merge_redacted_values(
+    existing: Option<&BTreeMap<String, String>>,
+    input: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    input
+        .into_iter()
+        .map(|(key, value)| {
+            if value == REDACTED_CONFIG_VALUE
+                && let Some(existing_value) = existing.and_then(|values| values.get(&key))
+            {
+                return (key, existing_value.clone());
+            }
+            (key, value)
+        })
+        .collect()
 }
 
 /// Health-check payload returned to the frontend.
@@ -298,6 +356,25 @@ pub fn rename_session(
         .map(|_| ())
 }
 
+fn delete_session_resources(
+    backend: &Backend,
+    workspace_id: Uuid,
+    session_id: Uuid,
+) -> Result<(), String> {
+    backend
+        .sessions
+        .delete(workspace_id, session_id)
+        .map_err(|e| e.to_string())?;
+    let checkpoint_dir = backend
+        .global_dir
+        .join("checkpoints")
+        .join(session_id.to_string());
+    if checkpoint_dir.exists() {
+        std::fs::remove_dir_all(&checkpoint_dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn delete_session(
     backend: State<'_, Arc<Backend>>,
@@ -306,10 +383,7 @@ pub fn delete_session(
 ) -> Result<(), String> {
     let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
     let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
-    backend
-        .sessions
-        .delete(workspace_id, session_id)
-        .map_err(|e| e.to_string())
+    delete_session_resources(backend.inner().as_ref(), workspace_id, session_id)
 }
 
 #[tauri::command]
@@ -367,33 +441,18 @@ pub fn export_session(
 // Running turns
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub fn send_message(
-    backend: State<'_, Arc<Backend>>,
-    channel: Channel<StreamEvent>,
-    approval_channel: Channel<ApprovalPrompt>,
-    ask_user_channel: Channel<AskUserPrompt>,
-    session_id: String,
-    text: String,
-    provider_id: String,
-    model: String,
-    thinking: String,
-    attachments: Vec<harness_core::Attachment>,
-) -> Result<(), String> {
-    let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+fn resolve_send_target(
+    backend: &Backend,
+    workspace_id: Uuid,
+    session_id: Uuid,
+) -> Result<(Uuid, PathBuf), String> {
     let session = backend
         .sessions
-        .load(
-            backend
-                .active
-                .lock()
-                .unwrap()
-                .workspace_id
-                .ok_or("no workspace selected")?,
-            session_id,
-        )
+        .load(workspace_id, session_id)
         .map_err(|e| e.to_string())?;
-    let workspace_id = session.workspace_id;
+    if session.workspace_id != workspace_id {
+        return err("session does not belong to the selected workspace");
+    }
     let workspace_root = backend
         .workspaces
         .lock()
@@ -401,6 +460,27 @@ pub fn send_message(
         .get(workspace_id)
         .map(|entry| entry.path.clone())
         .ok_or("workspace not registered")?;
+    Ok((session.workspace_id, workspace_root))
+}
+
+#[tauri::command]
+pub fn send_message(
+    backend: State<'_, Arc<Backend>>,
+    channel: Channel<StreamEvent>,
+    approval_channel: Channel<ApprovalPrompt>,
+    ask_user_channel: Channel<AskUserPrompt>,
+    workspace_id: String,
+    session_id: String,
+    text: String,
+    provider_id: String,
+    model: String,
+    thinking: String,
+    attachments: Vec<harness_core::Attachment>,
+) -> Result<(), String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|e| e.to_string())?;
+    let (workspace_id, workspace_root) =
+        resolve_send_target(backend.inner().as_ref(), workspace_id, session_id)?;
     let token = CancellationToken::new();
     let run_id = Uuid::new_v4();
     {
@@ -655,8 +735,13 @@ pub fn read_project_file(
         "project" => "PROJECT.md",
         other => return err(format!("unknown project file: {other}")),
     };
-    std::fs::read_to_string(workspace.path.join(".rustyharness").join(file))
-        .map_err(|e| e.to_string())
+    let path = skills::confined_path(
+        &workspace.path,
+        PathBuf::from(".rustyharness").join(file).as_path(),
+        false,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -782,14 +867,17 @@ pub async fn compact_now(
     {
         crate::run::CompactionOutcome::Compacted {
             new_history,
-            archive,
+            archive_batch,
             model,
             tokens_before,
             tokens_after,
             duration_ms,
             ..
         } => {
-            session.archived_messages.extend(archive);
+            session
+                .archived_messages
+                .extend(archive_batch.messages.iter().cloned());
+            session.archive_batches.push(archive_batch);
             session.messages = new_history;
             session.updated_at = chrono::Utc::now();
             backend.sessions.save(&session).map_err(|e| e.to_string())?;
@@ -925,7 +1013,7 @@ pub fn list_providers(backend: State<'_, Arc<Backend>>) -> Vec<ProviderView> {
             base_url: provider.base_url.clone(),
             default_model: provider.default_model.clone(),
             thinking_style: provider.thinking_style.clone(),
-            headers: provider.headers.clone(),
+            headers: redact_sensitive_map(&provider.headers),
             has_key: provider.api_key_fallback.is_some()
                 || store::load_api_key(
                     &backend.global.config_file(),
@@ -952,11 +1040,17 @@ pub struct ProviderInput {
 #[tauri::command]
 pub fn save_provider(backend: State<'_, Arc<Backend>>, input: ProviderInput) -> Result<(), String> {
     let mut config = backend.config.lock().unwrap();
+    let existing_headers = config
+        .providers
+        .iter()
+        .find(|provider| provider.id == input.id)
+        .map(|provider| provider.headers.clone());
+    let headers = merge_redacted_values(existing_headers.as_ref(), input.headers);
     if let Some(existing) = config.providers.iter_mut().find(|p| p.id == input.id) {
         existing.name = input.name;
         existing.base_url = input.base_url;
         existing.default_model = input.default_model;
-        existing.headers = input.headers;
+        existing.headers = headers;
         existing.thinking_style = input.thinking_style;
     } else {
         config.providers.push(store::ProviderConfig {
@@ -964,7 +1058,7 @@ pub fn save_provider(backend: State<'_, Arc<Backend>>, input: ProviderInput) -> 
             name: input.name,
             base_url: input.base_url,
             default_model: input.default_model,
-            headers: input.headers,
+            headers,
             thinking_style: input.thinking_style,
             api_key_fallback: None,
         });
@@ -986,16 +1080,26 @@ fn resolve_thinking_style(override_value: Option<&str>, base_url: &str) -> provi
 }
 
 fn provider_from_input(
+    backend: &Backend,
     input: &ProviderInput,
     api_key: Option<String>,
 ) -> Result<provider::OpenAiCompatibleProvider, String> {
     let base_url = input.base_url.clone().unwrap_or_default();
+    let existing_headers = backend
+        .config
+        .lock()
+        .unwrap()
+        .providers
+        .iter()
+        .find(|provider| provider.id == input.id)
+        .map(|provider| provider.headers.clone());
+    let headers = merge_redacted_values(existing_headers.as_ref(), input.headers.clone());
     provider::OpenAiCompatibleProvider::new(provider::ProviderConfig {
         id: input.id.clone(),
         name: input.name.clone(),
         base_url: base_url.clone(),
         api_key,
-        headers: input.headers.clone(),
+        headers,
         default_model: input.default_model.clone(),
         thinking_style: resolve_thinking_style(input.thinking_style.as_deref(), &base_url),
     })
@@ -1004,10 +1108,11 @@ fn provider_from_input(
 
 #[tauri::command]
 pub async fn fetch_models(
+    backend: State<'_, Arc<Backend>>,
     input: ProviderInput,
     api_key: Option<String>,
 ) -> Result<Vec<provider::ModelInfo>, String> {
-    let client = provider_from_input(&input, api_key)?;
+    let client = provider_from_input(backend.inner().as_ref(), &input, api_key)?;
     provider::ChatProvider::list_models(&client)
         .await
         .map_err(|e| e.to_string())
@@ -1021,16 +1126,20 @@ pub struct ConnectionTest {
 }
 
 #[tauri::command]
-pub async fn test_connection(input: ProviderInput, api_key: Option<String>) -> ConnectionTest {
+pub async fn test_connection(
+    backend: State<'_, Arc<Backend>>,
+    input: ProviderInput,
+    api_key: Option<String>,
+) -> Result<ConnectionTest, String> {
     let attempt = async {
-        let client = provider_from_input(&input, api_key)?;
+        let client = provider_from_input(backend.inner().as_ref(), &input, api_key)?;
         let models = provider::ChatProvider::list_models(&client)
             .await
             .map_err(|e| e.to_string())?;
         Ok::<usize, String>(models.len())
     }
     .await;
-    match attempt {
+    Ok(match attempt {
         Ok(count) => ConnectionTest {
             ok: true,
             detail: format!("Connected — {count} model(s) found"),
@@ -1041,7 +1150,7 @@ pub async fn test_connection(input: ProviderInput, api_key: Option<String>) -> C
             detail: err,
             model_count: 0,
         },
-    }
+    })
 }
 
 #[tauri::command]
@@ -1076,7 +1185,7 @@ pub fn duplicate_provider(
         base_url: source.base_url,
         default_model: source.default_model,
         thinking_style: source.thinking_style.clone(),
-        headers: source.headers.clone(),
+        headers: redact_sensitive_map(&source.headers),
         has_key: false,
     })
 }
@@ -1085,7 +1194,11 @@ pub fn duplicate_provider(
 pub fn delete_provider(backend: State<'_, Arc<Backend>>, id: String) -> Result<(), String> {
     let mut config = backend.config.lock().unwrap();
     config.providers.retain(|p| p.id != id);
-    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())
+    store::save_config(&backend.global.config_file(), &config).map_err(|e| e.to_string())?;
+    if let Err(error) = <store::OsKeyStore as store::KeyStore>::delete(&store::OsKeyStore, &id) {
+        tracing::warn!("could not delete keyring credential for provider {id}: {error}");
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1164,7 +1277,7 @@ pub fn get_settings(backend: State<'_, Arc<Backend>>) -> SettingsView {
                 base_url: provider.base_url.clone(),
                 default_model: provider.default_model.clone(),
                 thinking_style: provider.thinking_style.clone(),
-                headers: provider.headers.clone(),
+                headers: redact_sensitive_map(&provider.headers),
                 has_key: provider.api_key_fallback.is_some()
                     || store::load_api_key(
                         &backend.global.config_file(),
@@ -1376,10 +1489,14 @@ pub fn list_mcp_servers(backend: State<'_, Arc<Backend>>) -> Result<Vec<McpServe
     let healthy = backend.mcp_health.lock().unwrap().clone();
     Ok(parsed
         .into_iter()
-        .map(|(id, config)| McpServerView {
-            healthy: healthy.get(&id).copied().unwrap_or(false),
-            id,
-            config,
+        .map(|(id, mut config)| {
+            config.env = redact_sensitive_map(&config.env);
+            config.headers = redact_sensitive_map(&config.headers);
+            McpServerView {
+                healthy: healthy.get(&id).copied().unwrap_or(false),
+                id,
+                config,
+            }
         })
         .collect())
 }
@@ -1397,6 +1514,14 @@ pub fn save_mcp_server(
         .cloned()
         .and_then(|v| v.as_table().cloned())
         .unwrap_or_default();
+    let existing: Option<mcp::ServerConfig> = servers
+        .get(&id)
+        .and_then(|value| value.clone().try_into().ok());
+    let mut config = config;
+    if let Some(existing) = existing {
+        config.env = merge_redacted_values(Some(&existing.env), config.env);
+        config.headers = merge_redacted_values(Some(&existing.headers), config.headers);
+    }
     servers.insert(
         id,
         toml::Value::try_from(&config).map_err(|e| e.to_string())?,
@@ -1613,6 +1738,57 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
         })
 }
 
+#[derive(Debug, Serialize)]
+pub struct ContextUsageView {
+    pub total: usize,
+    pub system: usize,
+    pub history: usize,
+    pub skills: usize,
+    pub attachments: usize,
+}
+
+fn context_usage_at(
+    global_dir: &Path,
+    workspace: &Path,
+    messages: &[harness_core::Message],
+    draft: &str,
+    attachments: &[harness_core::Attachment],
+    tokenizer: harness_core::TokenizerKind,
+) -> ContextUsageView {
+    let sources = harness_core::load_prompt_sources(global_dir, workspace);
+    let prompt = harness_core::build_system_prompt(&sources);
+    let system =
+        harness_core::estimate_text_tokens(harness_core::prompt::BASE_INSTRUCTIONS, tokenizer);
+    // Everything beyond the base instructions is skill/context/project
+    // material. Keeping the full prompt as the numerator avoids dropping
+    // labels, overflow notices, or project files from the estimate.
+    let skills = harness_core::estimate_text_tokens(&prompt, tokenizer).saturating_sub(system);
+    let mut history = harness_core::estimate_tokens_with(messages, tokenizer);
+    if !draft.is_empty() {
+        history = history.saturating_add(harness_core::estimate_text_tokens(draft, tokenizer));
+    }
+    let attachments = attachments
+        .iter()
+        .map(|attachment| {
+            harness_core::estimate_text_tokens(
+                &harness_core::prompt::attachment_block_text(&attachment.name, &attachment.content),
+                tokenizer,
+            )
+        })
+        .sum::<usize>();
+    let total = system
+        .saturating_add(skills)
+        .saturating_add(history)
+        .saturating_add(attachments);
+    ContextUsageView {
+        total,
+        system,
+        history,
+        skills,
+        attachments,
+    }
+}
+
 #[tauri::command]
 pub fn count_tokens(
     backend: State<'_, Arc<Backend>>,
@@ -1625,10 +1801,125 @@ pub fn count_tokens(
 }
 
 #[tauri::command]
+pub fn context_usage(
+    backend: State<'_, Arc<Backend>>,
+    workspace_id: String,
+    messages: Vec<harness_core::Message>,
+    model: String,
+    draft: String,
+    attachments: Vec<harness_core::Attachment>,
+) -> Result<ContextUsageView, String> {
+    let workspace_id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+    let workspace = workspace_path(&backend, workspace_id)?;
+    let setting = backend.config.lock().unwrap().general.tokenizer.clone();
+    let tokenizer = harness_core::TokenizerKind::from_setting(&setting, &model);
+    Ok(context_usage_at(
+        &backend.global_dir,
+        &workspace,
+        &messages,
+        &draft,
+        &attachments,
+        tokenizer,
+    ))
+}
+
+#[tauri::command]
 pub fn context_window(
     backend: State<'_, Arc<Backend>>,
     provider_id: String,
     model: String,
 ) -> usize {
     crate::run::effective_context_window(&backend, &provider_id, &model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_usage_includes_prompt_draft_and_attachments() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(workspace.join(".rustyharness")).unwrap();
+        std::fs::write(
+            workspace.join(".rustyharness/PROJECT.md"),
+            "project context",
+        )
+        .unwrap();
+        let usage = context_usage_at(
+            root.path(),
+            &workspace,
+            &[],
+            "draft text",
+            &[harness_core::Attachment {
+                name: "note.txt".to_string(),
+                content: "attached text".to_string(),
+            }],
+            harness_core::TokenizerKind::Char,
+        );
+        assert!(usage.system > 0);
+        assert!(usage.skills > 0);
+        assert!(usage.history > 0);
+        assert!(usage.attachments > 0);
+        assert_eq!(
+            usage.total,
+            usage.system + usage.skills + usage.history + usage.attachments
+        );
+    }
+
+    #[test]
+    fn deleting_session_removes_its_checkpoints() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::init_from_root(root.path().to_path_buf());
+        let workspace_path = root.path().join("workspace");
+        std::fs::create_dir(&workspace_path).unwrap();
+        let workspace = {
+            let mut workspaces = backend.workspaces.lock().unwrap();
+            workspaces.add(workspace_path).unwrap().clone()
+        };
+        let session = backend.sessions.create(workspace.id);
+        backend.sessions.save(&session).unwrap();
+        let checkpoint_dir = backend
+            .global_dir
+            .join("checkpoints")
+            .join(session.id.to_string());
+        std::fs::create_dir_all(&checkpoint_dir).unwrap();
+        std::fs::write(checkpoint_dir.join("checkpoint.json"), "{}").unwrap();
+
+        delete_session_resources(&backend, workspace.id, session.id).unwrap();
+        assert!(!checkpoint_dir.exists());
+        assert!(backend.sessions.load(workspace.id, session.id).is_err());
+    }
+
+    #[test]
+    fn sensitive_values_are_redacted_and_preserved_when_merged() {
+        let mut existing = BTreeMap::new();
+        existing.insert("Authorization".to_string(), "Bearer secret".to_string());
+        existing.insert("X-Request-ID".to_string(), "request-123".to_string());
+        let redacted = redact_sensitive_map(&existing);
+        assert_eq!(redacted["Authorization"], REDACTED_CONFIG_VALUE);
+        assert_eq!(redacted["X-Request-ID"], "request-123");
+        let merged = merge_redacted_values(Some(&existing), redacted);
+        assert_eq!(merged, existing);
+    }
+
+    #[test]
+    fn send_target_uses_explicit_workspace_without_active_run() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::init_from_root(root.path().to_path_buf());
+        let workspace_path = root.path().join("workspace");
+        std::fs::create_dir(&workspace_path).unwrap();
+        let workspace = {
+            let mut workspaces = backend.workspaces.lock().unwrap();
+            workspaces.add(workspace_path.clone()).unwrap().clone()
+        };
+        let session = backend.sessions.create(workspace.id);
+        backend.sessions.save(&session).unwrap();
+
+        assert!(backend.active.lock().unwrap().workspace_id.is_none());
+        let (resolved_workspace, resolved_root) =
+            resolve_send_target(&backend, workspace.id, session.id).unwrap();
+        assert_eq!(resolved_workspace, workspace.id);
+        assert_eq!(resolved_root, workspace_path);
+    }
 }

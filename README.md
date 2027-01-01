@@ -17,8 +17,12 @@ directory moves the whole installation.
 > **Current state:** the v1 desktop workflow is implemented, including
 > session search/import, approval diff previews, workspace tool policies,
 > and model-aware token estimation. Automated Rust and frontend checks
-> pass; live provider/GUI QA remains a manual release step. Executable
-> native or WASM extension runtimes are not included in the current scope.
+> pass. The static code review (see [PLAN §10](PLAN.md#10-code-review-current-pass))
+> and its bug-fix pass are complete, including workspace routing,
+> confinement, streaming, persistence, MCP, provider, credential, and
+> frontend-state fixes; live provider/GUI QA remains a manual release
+> step. Executable native or WASM extension runtimes are not included in
+> the current scope.
 
 ## Requirements
 
@@ -93,6 +97,10 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   refreshed when Tools settings are opened; each run builds a fresh
   registry. Read-only calls run in parallel and huge outputs are
   truncated with an "N lines omitted" marker.
+- **Todo tool** — a Pi-compatible internal `todo` tool with `read`/`write`
+  actions, stable IDs, statuses, priorities, and a 100-item limit. Snapshots
+  persist in session tool results and follow the active branch across reloads,
+  compaction, and forks; it is separate from `.rustyharness/TODO.md`.
 - **Approvals** — collapsed cards show the exact arguments and, for
   `write`/`edit`, a unified diff preview when it can be computed safely.
 - **Verification gate** — a turn that mutates files must run a
@@ -105,6 +113,9 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
 - **Diagnostics** — auto-detected check commands (cargo, npm run build,
   tsc, pytest, go, Maven, Gradle) run after edits; failures are
   injected into the agent's next request.
+- **Context usage** — the header meter includes system prompt, skills/context,
+  history (including tool arguments and compaction), draft text, and attachments;
+  unavailable fallback breakdown values are shown as unknown rather than zero.
 - **Compaction** — estimate-first, archive-never-delete (ADR 0006):
   automatic at a configurable threshold, manual via "Compact now".
   The configurable tokenizer uses model-aware BPE (`auto`,
@@ -112,8 +123,8 @@ LM Studio at `http://localhost:1234/v1` work out of the box.
   compaction estimates; provider usage is recorded for token statistics.
 - **MCP** — stdio and Streamable HTTP servers surfaced as
   `mcp:<server>:<tool>`, with editable environment variables and headers.
-- **Safety** — tool results containing detected key/token pairs are
-  redacted and shown with a red border; bundled file tools enforce
+- **Safety** — tool results and structured details containing detected
+  key/token pairs are redacted and shown with a red border; bundled file tools enforce
   workspace confinement.
 - **Themes** — bundled `default` and `Dark Frosted Glass` themes
   (design-token JSON, light/dark); drop your own files into

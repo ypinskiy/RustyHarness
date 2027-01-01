@@ -34,7 +34,9 @@ describe("GitSection", () => {
     const onSelectFile = vi.fn();
     render(<GitSection status={status} selectedPath={null} onSelectFile={onSelectFile} onRefresh={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "a.rs" }));
-    expect(onSelectFile).toHaveBeenCalledWith("a.rs");
+    expect(onSelectFile).toHaveBeenCalledWith("a.rs", true);
+    fireEvent.click(screen.getByRole("button", { name: "b.rs" }));
+    expect(onSelectFile).toHaveBeenCalledWith("b.rs", false);
   });
 });
 

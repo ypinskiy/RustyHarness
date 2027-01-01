@@ -21,6 +21,19 @@ describe("ContextMeter", () => {
     expect(screen.getByRole("button")).toHaveClass("text-danger");
   });
 
+  it("shows unavailable breakdown values instead of misleading zeros", () => {
+    render(
+      <ContextMeter
+        used={1_000}
+        total={128_000}
+        estimated
+        breakdown={{ system: null, history: 1_000, skills: null, attachments: null }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.getAllByText("—")).toHaveLength(3);
+  });
+
   it("opens the breakdown popover on click", () => {
     render(<ContextMeter used={1_000} total={128_000} estimated breakdown={breakdown} />);
     fireEvent.click(screen.getByRole("button"));

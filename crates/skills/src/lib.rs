@@ -14,6 +14,7 @@
 pub mod config;
 pub mod context;
 pub mod frontmatter;
+pub mod paths;
 pub mod project;
 pub mod skill;
 pub mod watch;
@@ -24,6 +25,7 @@ pub use context::{
     load_context_with_extensions,
 };
 pub use frontmatter::{Activation, ParsedSkill, SkillFrontmatter, parse_skill};
+pub use paths::confined_path;
 pub use project::{
     HARNESS_FILES, PROJECT_TEMPLATE, ProjectSeedReport, SCRATCH_TEMPLATE, TODO_TEMPLATE, TodoItem,
     is_harness_file, normalize_lexical, parse_todos, read_project_files, seed_project_files,

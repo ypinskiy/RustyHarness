@@ -11,6 +11,8 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
+// Keep the protocol fixtures together in this test-only server.
+#[allow(clippy::too_many_lines)]
 fn main() {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -80,6 +82,15 @@ fn main() {
                 match name {
                     "echo" => {
                         let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
+                        let text = if text == "__workspace__" {
+                            let cwd = std::env::current_dir()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_default();
+                            let root = std::env::var("RUSTYHARNESS_WORKSPACE").unwrap_or_default();
+                            format!("{cwd}|{root}")
+                        } else {
+                            text.to_string()
+                        };
                         json!({
                             "jsonrpc": "2.0", "id": id,
                             "result": { "content": [{ "type": "text", "text": text }] }

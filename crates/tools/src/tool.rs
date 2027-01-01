@@ -1,8 +1,8 @@
 //! Tool trait and registry. The harness has **no hard-coded tool
 //! list**: the registry starts empty and holds whatever the
-//! launch-time folder scan found (Phase 3.5). The only exception
-//! is `load_skill`, implemented in `harness-core` because it
-//! reads the in-memory skills registry (PLAN §3.16).
+//! launch-time folder scan found (Phase 3.5). `load_skill` is implemented
+//! in `harness-core` because it reads the in-memory skills registry;
+//! `ask_user` and `todo` are loop-internal pseudo-tools (PLAN §3.16).
 //!
 //! Path safety is each tool's responsibility: the harness passes
 //! the workspace via [`ToolContext::workspace_root`] (cwd +
@@ -27,6 +27,10 @@ pub struct ToolContext {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// Optional structured state persisted with the tool result. This is
+    /// used by stateful harness tools such as `todo`; ordinary tools leave
+    /// it as `None`.
+    pub details: Option<Value>,
 }
 
 impl ToolOutput {
@@ -35,6 +39,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            details: None,
         }
     }
 
@@ -43,6 +48,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            details: None,
         }
     }
 }

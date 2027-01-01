@@ -19,6 +19,7 @@ interface ComposerProps {
   onDequeue: (index: number) => void;
   onPickFiles: (query: string) => Promise<string[]>;
   onAttachFile: (path: string) => Promise<Attachment>;
+  onContextChange?: (text: string, attachments: Attachment[]) => void;
 }
 
 const STEER_KEY = "rustyharness.steer-mode";
@@ -36,6 +37,7 @@ export default function Composer({
   onDequeue,
   onPickFiles,
   onAttachFile,
+  onContextChange,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -53,6 +55,10 @@ export default function Composer({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [candidates, setCandidates] = useState<string[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    onContextChange?.(text, attachments);
+  }, [attachments, onContextChange, text]);
 
   useEffect(() => {
     const at = text.lastIndexOf("@");

@@ -108,21 +108,36 @@ impl ToolCallAccumulator {
     }
 
     /// Consume the accumulator, returning complete calls in index
-    /// order. Parts missing an `id` or `name` are dropped (the
-    /// model never identified them); callers should surface a
-    /// tool error rather than execute a nameless call.
-    #[must_use]
-    pub fn finish(self) -> Vec<crate::types::ToolCall> {
-        self.partial
-            .into_values()
-            .filter_map(|p| {
-                Some(crate::types::ToolCall {
-                    id: p.id?,
-                    name: p.name?,
-                    arguments: p.arguments,
-                })
-            })
-            .collect()
+    /// order. Incomplete calls are an error rather than being silently
+    /// discarded; executing only a subset could change the model's intent.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description when any call is missing an ID or name.
+    pub fn finish(self) -> std::result::Result<Vec<crate::types::ToolCall>, String> {
+        let mut calls = Vec::with_capacity(self.partial.len());
+        for (index, partial) in self.partial {
+            let id = match partial.id {
+                Some(id) if !id.trim().is_empty() => id,
+                _ => {
+                    return Err(format!("incomplete tool call at index {index}: missing id"));
+                }
+            };
+            let name = match partial.name {
+                Some(name) if !name.trim().is_empty() => name,
+                _ => {
+                    return Err(format!(
+                        "incomplete tool call at index {index}: missing name"
+                    ));
+                }
+            };
+            calls.push(crate::types::ToolCall {
+                id,
+                name,
+                arguments: partial.arguments,
+            });
+        }
+        Ok(calls)
     }
 }
 
@@ -165,7 +180,7 @@ mod tests {
             name: None,
             arguments_fragment: r#"ris"}"#.into(),
         });
-        let calls = acc.finish();
+        let calls = acc.finish().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "get_weather");
         assert_eq!(calls[0].arguments, r#"{"city":"Paris"}"#);
@@ -173,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn accumulator_drops_nameless_parts() {
+    fn accumulator_rejects_nameless_parts() {
         let mut acc = ToolCallAccumulator::new();
         acc.push(ToolCallDelta {
             index: 0,
@@ -181,6 +196,6 @@ mod tests {
             name: None,
             arguments_fragment: "{}".into(),
         });
-        assert_eq!(acc.finish(), Vec::new());
+        assert!(acc.finish().is_err());
     }
 }

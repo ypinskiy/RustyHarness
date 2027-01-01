@@ -225,7 +225,7 @@ async fn chat_tool_calls_reassembled_by_index() {
             acc.push(delta.clone());
         }
     }
-    let calls = acc.finish();
+    let calls = acc.finish().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].name, "get_weather");
     assert_eq!(calls[0].arguments, r#"{"city":"Paris"}"#);

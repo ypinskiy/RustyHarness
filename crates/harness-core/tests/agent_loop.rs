@@ -17,7 +17,7 @@ use futures_util::stream;
 use harness_core::approval::{AutoApproveApprover, DenyAllApprover};
 use harness_core::hooks::{
     AskUserHandler, AskUserQuestion, CheckpointHook, CompactionAction, CompactionHook,
-    VerificationStatus,
+    DiagnosticsHook, VerificationStatus,
 };
 use harness_core::{
     Block, CancellationToken, Hooks, LoadSkillTool, LoopConfig, Message, MessageRole,
@@ -149,6 +149,14 @@ impl Tool for WriteFileTool {
     fn version(&self) -> &'static str {
         "0.1.0"
     }
+    fn validate_args(&self, args: &Value) -> std::result::Result<(), String> {
+        if args.get("path").and_then(Value::as_str).is_none()
+            || args.get("content").and_then(Value::as_str).is_none()
+        {
+            return Err("path and content are required strings".to_string());
+        }
+        Ok(())
+    }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> tools::Result<ToolOutput> {
         let path = args["path"].as_str().unwrap_or_default();
         let Some(full) = confine(&ctx.workspace_root, path) else {
@@ -209,6 +217,29 @@ impl Tool for FailingTool {
     }
     async fn execute(&self, _args: Value, _ctx: &ToolContext) -> tools::Result<ToolOutput> {
         Ok(ToolOutput::error("boom: simulated tool failure"))
+    }
+}
+
+struct FailingWriteTool;
+#[async_trait]
+impl Tool for FailingWriteTool {
+    fn name(&self) -> &'static str {
+        "failing_write"
+    }
+    fn description(&self) -> &'static str {
+        "Always fails after a mutating call"
+    }
+    fn args_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+    fn side_effects(&self) -> SideEffects {
+        SideEffects::Mutating
+    }
+    fn version(&self) -> &'static str {
+        "0.1.0"
+    }
+    async fn execute(&self, _args: Value, _ctx: &ToolContext) -> tools::Result<ToolOutput> {
+        Ok(ToolOutput::error("simulated mutation failure"))
     }
 }
 
@@ -336,6 +367,16 @@ struct RecordingCheckpoint(Arc<AtomicUsize>);
 impl CheckpointHook for RecordingCheckpoint {
     async fn before_first_mutation(&self, _workspace_root: &Path) {
         self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct CountingDiagnostics(Arc<AtomicUsize>);
+
+#[async_trait]
+impl DiagnosticsHook for CountingDiagnostics {
+    async fn run_diagnostics(&self, _workspace_root: &Path) -> Option<String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        None
     }
 }
 
@@ -536,6 +577,9 @@ async fn compaction_rewrites_history_once_and_keeps_last_turn_verbatim() {
 #[tokio::test]
 async fn denied_write_is_recorded_and_file_not_created() {
     let dir = tempfile::tempdir().unwrap();
+    let checkpoint_calls = Arc::new(AtomicUsize::new(0));
+    let mut hooks = Hooks::new();
+    hooks.checkpoint = Box::new(RecordingCheckpoint(Arc::clone(&checkpoint_calls)));
     let provider = ScriptedProvider::new(vec![
         tool_call_response(
             "call_1",
@@ -549,7 +593,7 @@ async fn denied_write_is_recorded_and_file_not_created() {
         &provider,
         &DenyAllApprover,
         &base_registry(),
-        Hooks::new(),
+        hooks,
         &LoopConfig::default(),
         dir.path(),
         &PromptSources::new(),
@@ -561,6 +605,7 @@ async fn denied_write_is_recorded_and_file_not_created() {
     .unwrap();
     assert_eq!(outcome.status, TurnStatus::Completed);
     assert!(!dir.path().join("out.txt").exists());
+    assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 0);
     let results = tool_results(&history);
     assert_eq!(results.len(), 1);
     if let Block::ToolResult {
@@ -572,6 +617,34 @@ async fn denied_write_is_recorded_and_file_not_created() {
     } else {
         panic!("expected tool result");
     }
+}
+
+#[tokio::test]
+async fn invalid_mutating_call_does_not_take_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkpoint_calls = Arc::new(AtomicUsize::new(0));
+    let mut hooks = Hooks::new();
+    hooks.checkpoint = Box::new(RecordingCheckpoint(Arc::clone(&checkpoint_calls)));
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response("call_1", "write_file", r#"{"path":"missing-content.txt"}"#),
+        text_response(&["The arguments were invalid."]),
+    ]);
+    let outcome = run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &base_registry(),
+        hooks,
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("write invalid", "test-model"),
+        &mut Vec::new(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.stats.mutations, 0);
+    assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -618,6 +691,36 @@ async fn approved_write_creates_file_and_checkpoint_fires_once() {
         1,
         "checkpoint fires once per turn"
     );
+}
+
+#[tokio::test]
+async fn failed_mutation_does_not_count_or_run_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let diagnostics_calls = Arc::new(AtomicUsize::new(0));
+    let mut hooks = Hooks::new();
+    hooks.diagnostics = Box::new(CountingDiagnostics(Arc::clone(&diagnostics_calls)));
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response("call_1", "failing_write", "{}"),
+        text_response(&["The mutation failed."]),
+    ]);
+    let registry = registry_with(vec![Arc::new(FailingWriteTool)]);
+    let outcome = run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &registry,
+        hooks,
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("try a mutation", "test-model"),
+        &mut Vec::new(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.stats.mutations, 0);
+    assert_eq!(outcome.verification, VerificationStatus::NotApplicable);
+    assert_eq!(diagnostics_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -724,6 +827,128 @@ async fn ask_user_pauses_and_answer_becomes_tool_result() {
     } else {
         panic!("expected tool result");
     }
+    assert!(history.iter().any(|message| {
+        message.blocks.iter().any(|block| {
+            matches!(block, Block::ToolCall { tool, args, status, .. }
+                if tool == "ask_user"
+                    && args["question"] == "JSON or XML?"
+                    && *status == harness_core::ToolCallStatus::Succeeded)
+        })
+    }));
+}
+
+#[tokio::test]
+async fn invalid_ask_user_arguments_are_recorded_without_pausing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hooks = Hooks::new();
+    hooks.ask_user = Box::new(harness_core::hooks::CancelAskUser);
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response(
+            "call_1",
+            "ask_user",
+            r#"{"question":"Pick one","kind":"multiple_choice"}"#,
+        ),
+        text_response(&["The question was invalid."]),
+    ]);
+    let mut history = Vec::new();
+    run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &base_registry(),
+        hooks,
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("pick", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(history.iter().any(|message| {
+        message.blocks.iter().any(|block| {
+            matches!(block, Block::ToolCall { tool, status, result: Some(result), .. }
+                if tool == "ask_user"
+                    && *status == harness_core::ToolCallStatus::Failed
+                    && result.contains("Invalid arguments"))
+        })
+    }));
+}
+
+#[tokio::test]
+async fn todo_tool_persists_branch_state_without_mutation_side_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkpoint_calls = Arc::new(AtomicUsize::new(0));
+    let diagnostics_calls = Arc::new(AtomicUsize::new(0));
+    let mut hooks = Hooks::new();
+    hooks.checkpoint = Box::new(RecordingCheckpoint(Arc::clone(&checkpoint_calls)));
+    hooks.diagnostics = Box::new(CountingDiagnostics(Arc::clone(&diagnostics_calls)));
+    let provider = ScriptedProvider::new(vec![
+        tool_call_response(
+            "call_1",
+            "todo",
+            r#"{"action":"write","todos":[{"id":"task-1","content":"Write tests"}]}"#,
+        ),
+        tool_call_response(
+            "call_2",
+            "todo",
+            r#"{"action":"write","todos":[{"id":"duplicate","content":"one"},{"id":"duplicate","content":"two"}]}"#,
+        ),
+        tool_call_response("call_3", "todo", r#"{"action":"read"}"#),
+        text_response(&["Done"]),
+    ]);
+    let mut history = Vec::new();
+    let outcome = run_turn(
+        &provider,
+        &DenyAllApprover,
+        &base_registry(),
+        hooks,
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("track this work", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.stats.tool_calls, 3);
+    assert_eq!(outcome.stats.mutations, 0);
+    assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(diagnostics_calls.load(Ordering::SeqCst), 0);
+    let results = tool_results(&history);
+    assert_eq!(results.len(), 3);
+    if let Block::ToolResult {
+        content,
+        details: Some(details),
+        ..
+    } = results[2]
+    {
+        assert!(content.contains("Retrieved 1 todos"));
+        assert!(content.contains("Write tests"));
+        assert_eq!(details["todos"][0]["id"], "task-1");
+    } else {
+        panic!("expected todo read result with details");
+    }
+    let state = harness_core::todo::state_from_messages(&history);
+    assert_eq!(state.len(), 1);
+    assert_eq!(state[0].id, "task-1");
+    assert_eq!(state[0].status, harness_core::TodoStatus::Pending);
+
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].tools.iter().any(|tool| tool.name == "todo"));
+    assert!(
+        serde_json::to_string(&requests[1].messages)
+            .unwrap()
+            .contains("Updated 1 todos")
+    );
+    assert!(
+        serde_json::to_string(&requests[3].messages)
+            .unwrap()
+            .contains("Retrieved 1 todos")
+    );
 }
 
 #[tokio::test]
@@ -893,9 +1118,90 @@ async fn read_only_batch_runs_in_parallel() {
     );
 }
 
+#[tokio::test]
+async fn incomplete_finish_reasons_are_reported() {
+    for (reason, expected) in [
+        (FinishReason::Length, "truncated"),
+        (FinishReason::ContentFilter, "content filter"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = ScriptedProvider::new(vec![vec![
+            ChatChunk::Text("partial response".into()),
+            ChatChunk::Finish {
+                reason,
+                usage: None,
+            },
+        ]]);
+        let mut history = Vec::new();
+        let outcome = run_turn(
+            &provider,
+            &AutoApproveApprover,
+            &base_registry(),
+            Hooks::new(),
+            &LoopConfig::default(),
+            dir.path(),
+            &PromptSources::new(),
+            TurnInput::new("continue", "test-model"),
+            &mut history,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, TurnStatus::Interrupted);
+        assert!(history.iter().any(|message| {
+            message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Text { text, .. } if text.contains(expected)))
+        }));
+    }
+}
+
 #[test]
 fn provider_error_is_typed() {
     let _ = ProviderError::StreamInterrupted("test".to_string());
+}
+
+#[tokio::test]
+async fn incomplete_tool_call_is_reported_and_not_executed() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![vec![
+        ChatChunk::ToolCallDelta(ToolCallDelta {
+            index: 0,
+            id: None,
+            name: Some("read_file".into()),
+            arguments_fragment: "{}".into(),
+        }),
+        ChatChunk::Finish {
+            reason: FinishReason::ToolCalls,
+            usage: None,
+        },
+    ]]);
+    let mut history = Vec::new();
+    let outcome = run_turn(
+        &provider,
+        &AutoApproveApprover,
+        &base_registry(),
+        Hooks::new(),
+        &LoopConfig::default(),
+        dir.path(),
+        &PromptSources::new(),
+        TurnInput::new("read something", "test-model"),
+        &mut history,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.status, TurnStatus::Interrupted);
+    assert_eq!(tool_results(&history).len(), 0);
+    assert!(history.iter().any(|message| {
+        message.role == MessageRole::System
+            && message.blocks.iter().any(|block| {
+                matches!(block, Block::Text { text, .. } if text.contains("incomplete tool call"))
+            })
+    }));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
 }
 
 #[test]

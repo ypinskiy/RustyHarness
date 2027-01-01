@@ -6,6 +6,8 @@
 //! prefers a false positive over leaking a credential, but never
 //! touches plain prose.
 
+use serde_json::Value;
+
 /// Marker inserted where a secret value was removed.
 pub const REDACTION: &str = "[REDACTED]";
 
@@ -64,6 +66,25 @@ pub fn detect_and_redact(content: &str) -> (String, bool) {
     (out, changed)
 }
 
+/// Redact secrets in every string within a structured JSON value.
+/// This is used for persisted tool-result details as well as visible text.
+#[must_use]
+pub fn redact_json_secrets(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(detect_and_redact(text).0),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(redact_json_secrets).collect::<Vec<_>>())
+        }
+        Value::Object(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), redact_json_secrets(value)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
 fn redact_prefixes(line: &str) -> Option<String> {
     let mut result = line.to_string();
     let mut changed = false;
@@ -76,26 +97,19 @@ fn redact_prefixes(line: &str) -> Option<String> {
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
                 .count();
+            let token_end = start + prefix.len() + token_len;
             if token_len >= 6 {
-                let end = start + prefix.len() + token_len;
-                result.replace_range(start..end, REDACTION);
+                result.replace_range(start..token_end, REDACTION);
                 changed = true;
                 search_from = start + REDACTION.len();
             } else {
-                search_from = end_of_prefix(&result, start);
+                // Advance past the short candidate without slicing past
+                // the end of the string (ordinary IDs can contain `sk-`).
+                search_from = token_end;
             }
         }
     }
     changed.then_some(result)
-}
-
-fn end_of_prefix(text: &str, start: usize) -> usize {
-    text[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
-        .count()
-        + start
-        + 1
 }
 
 fn redact_key_value(line: &str) -> Option<String> {
@@ -154,6 +168,32 @@ mod tests {
         let (out, changed) = detect_and_redact("nothing sensitive here");
         assert!(!changed);
         assert_eq!(out, "nothing sensitive here");
+    }
+
+    #[test]
+    fn short_prefixes_inside_plain_ids_do_not_panic() {
+        let (out, changed) = detect_and_redact("task-1");
+        assert!(!changed);
+        assert_eq!(out, "task-1");
+        let (out, changed) = detect_and_redact("sk-a");
+        assert!(!changed);
+        assert_eq!(out, "sk-a");
+        let (out, changed) = detect_and_redact("task-1 sk-abc123def456ghi789");
+        assert!(changed);
+        assert!(!out.contains("sk-abc"));
+    }
+
+    #[test]
+    fn redacts_nested_json_secrets() {
+        let value = serde_json::json!({
+            "todos": [{"content": "key is sk-abc123def456ghi789"}],
+            "message": "api_key = \"super-secret-value\""
+        });
+        let redacted = redact_json_secrets(&value);
+        let encoded = redacted.to_string();
+        assert!(!encoded.contains("sk-abc"));
+        assert!(!encoded.contains("super-secret-value"));
+        assert!(encoded.contains(REDACTION));
     }
 
     #[test]

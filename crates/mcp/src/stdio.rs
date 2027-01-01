@@ -4,7 +4,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,6 +16,8 @@ use tokio::{
     process::{Child, ChildStdin, Command},
     sync::{Mutex as AsyncMutex, oneshot},
 };
+
+use tools::ToolContext;
 
 use crate::{
     client::{DEFAULT_REQUEST_TIMEOUT, McpClient},
@@ -54,7 +56,37 @@ impl StdioClient {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> std::result::Result<Self, McpError> {
+        let workspace = std::env::var_os("RUSTYHARNESS_WORKSPACE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::connect_with_workspace(id, command, args, env, &workspace).await
+    }
+
+    /// Spawn a stdio server with a specific workspace as its cwd and
+    /// `RUSTYHARNESS_WORKSPACE` environment variable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError`] when the process cannot spawn or the handshake
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal pending-request lock is poisoned.
+    pub async fn connect_with_workspace(
+        id: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        workspace_root: &Path,
+    ) -> std::result::Result<Self, McpError> {
+        let workspace = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
         let mut cmd = command_for(Path::new(command));
+        cmd.current_dir(&workspace);
+        cmd.kill_on_drop(true);
         for arg in args {
             cmd.arg(arg);
         }
@@ -79,6 +111,7 @@ impl StdioClient {
         for (key, value) in env {
             cmd.env(key, value);
         }
+        cmd.env("RUSTYHARNESS_WORKSPACE", workspace);
         let mut child = cmd.spawn().map_err(|source| McpError::Spawn {
             name: id.to_string(),
             source,
@@ -288,6 +321,139 @@ impl McpClient for StdioClient {
         if let Some(mut child) = self.child.lock().await.take() {
             let _ = child.kill().await;
             let _ = child.wait().await;
+        }
+    }
+}
+
+/// A stdio MCP manager that keeps one server process per workspace.
+/// This lets a single configured server honor each run's `ToolContext`
+/// without changing the process cwd underneath an active call.
+pub struct StdioClientManager {
+    id: String,
+    server_info: ServerInfo,
+    command: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    default_workspace: PathBuf,
+    processes: AsyncMutex<HashMap<PathBuf, Arc<StdioClient>>>,
+}
+
+impl StdioClientManager {
+    /// Connect a manager and its default workspace process.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError`] when the process cannot spawn or the handshake
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal pending-request lock is poisoned.
+    pub async fn connect(
+        id: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> std::result::Result<Self, McpError> {
+        let workspace = std::env::var_os("RUSTYHARNESS_WORKSPACE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let workspace = workspace.canonicalize().unwrap_or(workspace);
+        let process = Arc::new(
+            StdioClient::connect_with_workspace(id, command, args, env, &workspace).await?,
+        );
+        let server_info = process.server_info.clone();
+        let mut processes = HashMap::new();
+        processes.insert(workspace.clone(), process);
+        Ok(Self {
+            id: id.to_string(),
+            server_info,
+            command: command.to_string(),
+            args: args.to_vec(),
+            env: env.clone(),
+            default_workspace: workspace,
+            processes: AsyncMutex::new(processes),
+        })
+    }
+
+    async fn default_process(&self) -> Arc<StdioClient> {
+        self.processes
+            .lock()
+            .await
+            .get(&self.default_workspace)
+            .cloned()
+            .expect("default MCP process is registered")
+    }
+
+    async fn process_for(
+        &self,
+        workspace: &Path,
+    ) -> std::result::Result<Arc<StdioClient>, McpError> {
+        let workspace = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.to_path_buf());
+        let mut processes = self.processes.lock().await;
+        if let Some(process) = processes.get(&workspace) {
+            return Ok(process.clone());
+        }
+        let process = Arc::new(
+            StdioClient::connect_with_workspace(
+                &self.id,
+                &self.command,
+                &self.args,
+                &self.env,
+                &workspace,
+            )
+            .await?,
+        );
+        processes.insert(workspace, process.clone());
+        Ok(process)
+    }
+}
+
+#[async_trait]
+impl McpClient for StdioClientManager {
+    fn server_info(&self) -> &ServerInfo {
+        &self.server_info
+    }
+
+    async fn list_tools(&self) -> std::result::Result<Vec<ToolDefinition>, McpError> {
+        self.default_process().await.list_tools().await
+    }
+
+    async fn call_tool(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> std::result::Result<CallToolResult, McpError> {
+        self.default_process()
+            .await
+            .call_tool(name, arguments)
+            .await
+    }
+
+    async fn call_tool_with_context(
+        &self,
+        name: &str,
+        arguments: Value,
+        ctx: &ToolContext,
+    ) -> std::result::Result<CallToolResult, McpError> {
+        self.process_for(&ctx.workspace_root)
+            .await?
+            .call_tool(name, arguments)
+            .await
+    }
+
+    async fn shutdown(&self) {
+        let processes = {
+            let mut guard = self.processes.lock().await;
+            std::mem::take(&mut *guard)
+                .into_values()
+                .collect::<Vec<_>>()
+        };
+        for process in processes {
+            process.shutdown().await;
         }
     }
 }

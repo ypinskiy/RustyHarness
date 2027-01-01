@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import AskUserPanel, { type AskUserPrompt } from "./components/AskUserPanel";
 import ApprovalCard from "./components/ApprovalCard";
 import ChatPane from "./components/ChatPane";
@@ -54,6 +54,14 @@ interface ApprovalPrompt {
   diff?: string | null;
 }
 
+interface ContextUsage {
+  total: number;
+  system: number;
+  history: number;
+  skills: number;
+  attachments: number;
+}
+
 export default function App(): React.JSX.Element {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
@@ -84,24 +92,54 @@ export default function App(): React.JSX.Element {
   const [diffStaged, setDiffStaged] = useState(false);
   const [contextWindow, setContextWindow] = useState<number | null>(null);
   const [usedTokens, setUsedTokens] = useState(0);
+  const [composerText, setComposerText] = useState("");
+  const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([]);
+  const [contextBreakdown, setContextBreakdown] = useState<{
+    system: number | null;
+    history: number | null;
+    skills: number | null;
+    attachments: number | null;
+  }>({ system: null, history: null, skills: null, attachments: null });
+  const handleContextChange = useCallback((text: string, attachments: Attachment[]) => {
+    setComposerText(text);
+    setComposerAttachments(attachments);
+  }, []);
   const [sessionQuery, setSessionQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SessionView[] | null>(null);
+  const selectionRef = useRef<{ workspaceId: string | null; sessionId: string | null }>({
+    workspaceId,
+    sessionId,
+  });
+  useEffect(() => {
+    selectionRef.current = { workspaceId, sessionId };
+  }, [sessionId, workspaceId]);
+  const sessionsRequestRef = useRef(0);
+  const activeRunRef = useRef(0);
 
   const refreshGitStatus = useCallback(async (wsId: string) => {
     try {
-      setGitState(await gitStatus(wsId));
+      const status = await gitStatus(wsId);
+      if (selectionRef.current.workspaceId === wsId) setGitState(status);
     } catch {
-      setGitState(null);
+      if (selectionRef.current.workspaceId === wsId) setGitState(null);
     }
   }, []);
 
   const refreshProjectFiles = useCallback(async (wsId: string) => {
     try {
-      setProjectContent(await invoke<string>("read_project_file", { workspaceId: wsId, which: "project" }));
-      setTodoContent(await invoke<string>("read_project_file", { workspaceId: wsId, which: "todo" }));
+      const [project, todo] = await Promise.all([
+        invoke<string>("read_project_file", { workspaceId: wsId, which: "project" }),
+        invoke<string>("read_project_file", { workspaceId: wsId, which: "todo" }),
+      ]);
+      if (selectionRef.current.workspaceId === wsId) {
+        setProjectContent(project);
+        setTodoContent(todo);
+      }
     } catch {
-      setProjectContent(null);
-      setTodoContent(null);
+      if (selectionRef.current.workspaceId === wsId) {
+        setProjectContent(null);
+        setTodoContent(null);
+      }
     }
   }, []);
 
@@ -129,8 +167,9 @@ export default function App(): React.JSX.Element {
   }, []);
 
   const refreshSessions = useCallback(async (id: string) => {
+    const request = ++sessionsRequestRef.current;
     const loaded = await listSessions(id);
-    setSessions(loaded);
+    if (request === sessionsRequestRef.current) setSessions(loaded);
     return loaded;
   }, []);
 
@@ -172,8 +211,24 @@ export default function App(): React.JSX.Element {
   }, []);
 
   const openSession = useCallback(async (wsId: string, sessId: string) => {
+    activeRunRef.current += 1;
+    const run = activeRunRef.current;
+    selectionRef.current = { workspaceId: wsId, sessionId: sessId };
     const loaded = await loadSession(wsId, sessId);
-    void resumeWarnings(wsId, sessId).then(setResumeAlerts).catch(() => setResumeAlerts([]));
+    if (
+      activeRunRef.current !== run ||
+      selectionRef.current.workspaceId !== wsId ||
+      selectionRef.current.sessionId !== sessId
+    ) {
+      return;
+    }
+    void resumeWarnings(wsId, sessId)
+      .then((warnings) => {
+        if (activeRunRef.current === run) setResumeAlerts(warnings);
+      })
+      .catch(() => {
+        if (activeRunRef.current === run) setResumeAlerts([]);
+      });
     setSession(loaded);
     setSessionId(sessId);
     setStream(initialStreamState(loaded.messages));
@@ -228,6 +283,32 @@ export default function App(): React.JSX.Element {
     }
   }, [providerId, model]);
 
+  const handleStop = useCallback(async () => {
+    if (!workspaceId || !sessionId) return;
+    activeRunRef.current += 1;
+    const run = activeRunRef.current;
+    setStream((current) => ({ ...current, running: false }));
+    setStatus("Stopping…");
+    try {
+      await invoke("cancel_run");
+      const loaded = await loadSession(workspaceId, sessionId);
+      if (
+        activeRunRef.current !== run ||
+        selectionRef.current.workspaceId !== workspaceId ||
+        selectionRef.current.sessionId !== sessionId
+      ) {
+        return;
+      }
+      setSession(loaded);
+      setStream(initialStreamState(loaded.messages));
+      setStatus("Stopped");
+    } catch (error) {
+      if (activeRunRef.current === run && selectionRef.current.sessionId === sessionId) {
+        setStatus(`Could not stop run: ${String(error)}`);
+      }
+    }
+  }, [sessionId, workspaceId]);
+
   const handleSend = useCallback(
     async (text: string, attachments: Attachment[]) => {
       if (!workspaceId || !sessionId) {
@@ -236,26 +317,65 @@ export default function App(): React.JSX.Element {
       }
       setLastSent(text);
       setLastAttachments(attachments);
+      const runId = ++activeRunRef.current;
       const channel = new Channel<StreamEvent>();
       channel.onmessage = (event) => {
+        if (
+          activeRunRef.current !== runId ||
+          selectionRef.current.workspaceId !== workspaceId ||
+          selectionRef.current.sessionId !== sessionId
+        ) {
+          return;
+        }
         setStream((current) => reduceStream(current, event));
         if (event.type === "turn_done") {
+          // turn_done is final; ignore any late events from this channel.
+          activeRunRef.current += 1;
+          const refreshRun = activeRunRef.current;
           setStatus(`Turn done (${event.status})`);
           void loadSession(workspaceId, sessionId)
-            .then(setSession)
-            .catch((error) => setStatus(`Could not refresh session: ${String(error)}`));
+            .then((loaded) => {
+              if (
+                activeRunRef.current !== refreshRun ||
+                selectionRef.current.workspaceId !== workspaceId ||
+                selectionRef.current.sessionId !== sessionId
+              ) {
+                return;
+              }
+              setSession(loaded);
+              // Compaction can rewrite the persisted transcript; rebuild the
+              // view from it instead of leaving a stale pre-compaction stream.
+              setStream(initialStreamState(loaded.messages));
+            })
+            .catch((error) => {
+              if (
+                activeRunRef.current === refreshRun &&
+                selectionRef.current.sessionId === sessionId
+              ) {
+                setStatus(`Could not refresh session: ${String(error)}`);
+              }
+            });
           void refreshSessions(workspaceId);
         }
       };
       const approvalChannel = new Channel<ApprovalPrompt>();
-      approvalChannel.onmessage = (prompt) => setApproval(prompt);
+      approvalChannel.onmessage = (prompt) => {
+        if (activeRunRef.current === runId && selectionRef.current.sessionId === sessionId) {
+          setApproval(prompt);
+        }
+      };
       const askUserChannel = new Channel<AskUserPrompt>();
-      askUserChannel.onmessage = (prompt) => setAskUser(prompt);
+      askUserChannel.onmessage = (prompt) => {
+        if (activeRunRef.current === runId && selectionRef.current.sessionId === sessionId) {
+          setAskUser(prompt);
+        }
+      };
       try {
         await invoke("send_message", {
           channel,
           approvalChannel,
           askUserChannel,
+          workspaceId,
           sessionId,
           text,
           providerId,
@@ -264,6 +384,13 @@ export default function App(): React.JSX.Element {
           attachments,
         });
       } catch (error) {
+        if (
+          activeRunRef.current !== runId ||
+          selectionRef.current.workspaceId !== workspaceId ||
+          selectionRef.current.sessionId !== sessionId
+        ) {
+          return;
+        }
         const message = String(error);
         setStream((current) => ({ ...current, running: false, lastError: message }));
         setStatus(`Could not send message: ${message}`);
@@ -274,6 +401,11 @@ export default function App(): React.JSX.Element {
 
   const handleSelectWorkspace = useCallback(
     async (id: string) => {
+      activeRunRef.current += 1;
+      selectionRef.current = { workspaceId: id, sessionId: null };
+      setSession(null);
+      setSessionId(null);
+      setStream(initialStreamState());
       await invoke("cancel_run");
       setSessionQuery("");
       setSearchResults(null);
@@ -357,6 +489,7 @@ export default function App(): React.JSX.Element {
 
   const handleNewSession = useCallback(async () => {
     if (!workspaceId) return;
+    activeRunRef.current += 1;
     const created = await createSession(workspaceId);
     await refreshSessions(workspaceId);
     await openSession(workspaceId, created.id);
@@ -364,6 +497,7 @@ export default function App(): React.JSX.Element {
 
   const handleUndo = useCallback(async () => {
     if (!workspaceId || !sessionId) return;
+    activeRunRef.current += 1;
     const report = await undoLastTurn(workspaceId, sessionId);
     if (report.conflicts.length > 0) {
       setStatus(`Undo refused: conflicts in ${report.conflicts.join(", ")}`);
@@ -407,6 +541,7 @@ export default function App(): React.JSX.Element {
   const handleFork = useCallback(
     async (messageId: string) => {
       if (!workspaceId || !sessionId) return;
+      activeRunRef.current += 1;
       try {
         const forked = await forkSession(workspaceId, sessionId, messageId);
         setStatus(`Forked session ${forked.id.slice(0, 8)}…`);
@@ -420,6 +555,7 @@ export default function App(): React.JSX.Element {
 
   const handleCompact = useCallback(async () => {
     if (!workspaceId || !sessionId) return;
+    activeRunRef.current += 1;
     try {
       const result = await compactNow(workspaceId, sessionId);
       setStatus(result.message);
@@ -440,27 +576,69 @@ export default function App(): React.JSX.Element {
     (sum, message) =>
       sum +
       message.blocks.reduce((inner, block) => {
-        if (block.type === "text" || block.type === "thinking") {
+        if (block.type === "text" || block.type === "thinking" || block.type === "compaction") {
           return inner + estimateTokens(block.text);
         }
         if (block.type === "tool_result") return inner + estimateTokens(block.content);
+        if (block.type === "tool_call") {
+          return inner + estimateTokens(JSON.stringify(block.args) ?? "");
+        }
         return inner;
       }, 0),
     0,
   );
 
+  const estimatedAttachmentTokens = composerAttachments.reduce(
+    (sum, attachment) => sum + estimateTokens(attachment.content),
+    0,
+  );
+  const estimatedTotal =
+    estimatedUsedTokens + estimateTokens(composerText) + estimatedAttachmentTokens;
+
   useEffect(() => {
-    if (!model || !("__TAURI_INTERNALS__" in window)) {
-      setUsedTokens(estimatedUsedTokens);
+    const fallback = () => {
+      setUsedTokens(estimatedTotal);
+      setContextBreakdown({
+        system: null,
+        history: estimatedUsedTokens + estimateTokens(composerText),
+        skills: null,
+        attachments: estimatedAttachmentTokens,
+      });
+    };
+    if (!model || !workspaceId || !("__TAURI_INTERNALS__" in window)) {
+      fallback();
       return;
     }
     const timeout = window.setTimeout(() => {
-      void invoke<number>("count_tokens", { messages: stream.messages, model })
-        .then(setUsedTokens)
-        .catch(() => setUsedTokens(estimatedUsedTokens));
+      void invoke<ContextUsage>("context_usage", {
+        workspaceId,
+        messages: stream.messages,
+        model,
+        draft: composerText,
+        attachments: composerAttachments,
+      })
+        .then((usage) => {
+          setUsedTokens(usage.total);
+          setContextBreakdown({
+            system: usage.system,
+            history: usage.history,
+            skills: usage.skills,
+            attachments: usage.attachments,
+          });
+        })
+        .catch(fallback);
     }, 100);
     return () => window.clearTimeout(timeout);
-  }, [estimatedUsedTokens, model, stream.messages]);
+  }, [
+    composerAttachments,
+    composerText,
+    estimatedAttachmentTokens,
+    estimatedTotal,
+    estimatedUsedTokens,
+    model,
+    stream.messages,
+    workspaceId,
+  ]);
 
   return (
     <div className="flex h-screen flex-col">
@@ -487,7 +665,7 @@ export default function App(): React.JSX.Element {
                 used: usedTokens,
                 total: contextWindow,
                 estimated: true,
-                breakdown: { system: 0, history: usedTokens, skills: 0, attachments: 0 },
+                breakdown: contextBreakdown,
               }
             : null
         }
@@ -546,15 +724,34 @@ export default function App(): React.JSX.Element {
           onNewSession={() => void handleNewSession()}
           onSelectSession={(id) => {
             if (workspaceId) {
+              activeRunRef.current += 1;
               setSessionQuery("");
               setSearchResults(null);
               void invoke("cancel_run").then(() => openSession(workspaceId, id));
             }
           }}
           onDeleteSession={(id) => {
-            if (workspaceId) {
-              void deleteSession(workspaceId, id).then(() => refreshSessions(workspaceId));
-            }
+            if (!workspaceId) return;
+            const wsId = workspaceId;
+            activeRunRef.current += 1;
+            void invoke("cancel_run")
+              .then(() => deleteSession(wsId, id))
+              .then(async () => {
+                const remaining = await refreshSessions(wsId);
+                if (selectionRef.current.workspaceId !== wsId) return;
+                if (sessionId === id) {
+                  if (remaining[0]) {
+                    await openSession(wsId, remaining[0].id);
+                  } else {
+                    selectionRef.current = { workspaceId: wsId, sessionId: null };
+                    setSession(null);
+                    setSessionId(null);
+                    setStream(initialStreamState());
+                    setDiffPath(null);
+                  }
+                }
+              })
+              .catch((error) => setStatus(`Could not delete session: ${String(error)}`));
           }}
           onRenameWorkspace={(id, name) => void handleRenameWorkspace(id, name)}
           onRenameSession={(id, title) => void handleRenameSession(id, title)}
@@ -578,7 +775,7 @@ export default function App(): React.JSX.Element {
           <GitSection
             status={gitState}
             selectedPath={diffPath}
-            onSelectFile={(path) => void handleSelectDiffFile(path, false)}
+            onSelectFile={(path, staged) => void handleSelectDiffFile(path, staged)}
             onRefresh={() => {
               if (workspaceId) void refreshGitStatus(workspaceId);
             }}
@@ -651,7 +848,7 @@ export default function App(): React.JSX.Element {
             defaultSteerMode={settings?.general.steer_default}
             running={stream.running}
             onSend={(text, attachments) => void handleSend(text, attachments)}
-            onStop={() => void invoke("cancel_run")}
+            onStop={() => void handleStop()}
             onEnqueue={(text, attachments) =>
               void invoke("enqueue_message", { text, attachments })
             }
@@ -667,6 +864,7 @@ export default function App(): React.JSX.Element {
               const content = await invoke<string>("read_attachment", { workspaceId, path });
               return makeAttachment(path, content);
             }}
+            onContextChange={handleContextChange}
           />
           <footer className="border-t border-line px-4 py-1 text-xs text-muted border-line">
             {status}

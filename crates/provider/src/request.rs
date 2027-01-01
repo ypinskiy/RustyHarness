@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::{
-    thinking::apply_thinking,
+    thinking::{ThinkingStyle, apply_thinking},
     types::{ChatMessage, ChatRequest},
 };
 
@@ -35,17 +35,22 @@ fn message_json(message: &ChatMessage) -> Value {
 
 /// Build the JSON body for `POST {base}/chat/completions`.
 ///
-/// Always sends `stream: true` and `stream_options.include_usage`
-/// so the finish chunk can carry provider usage (ADR 0006).
-/// Thinking fields are applied last, per ADR 0002 — at most one.
+/// Sends `stream: true`. Usage opt-in is limited to providers whose
+/// dialect supports `stream_options`; other compatible servers may reject
+/// that unknown field. Thinking fields are applied last, per ADR 0002.
 #[must_use]
 pub fn build_request_json(request: &ChatRequest) -> Value {
     let mut body = json!({
         "model": request.model,
         "messages": request.messages.iter().map(message_json).collect::<Vec<_>>(),
         "stream": true,
-        "stream_options": { "include_usage": true },
     });
+    if matches!(
+        request.thinking_style,
+        ThinkingStyle::OpenAi | ThinkingStyle::OpenRouter
+    ) {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
     if !request.tools.is_empty() {
         body["tools"] = json!(
             request
@@ -79,16 +84,25 @@ mod tests {
     #[test]
     fn builds_streaming_request_with_usage_opt_in() {
         let mut req = ChatRequest::new("qwen2.5:0.5b", vec![ChatMessage::user("hi")]);
-        req.thinking_style = ThinkingStyle::Ollama;
+        req.thinking_style = ThinkingStyle::OpenAi;
         let body = build_request_json(&req);
         assert_eq!(body["stream"], json!(true));
         assert_eq!(body["stream_options"]["include_usage"], json!(true));
         assert_eq!(body["messages"][0]["role"], json!("user"));
         assert_eq!(
-            body["think"],
+            body["reasoning_effort"],
             json!("medium"),
-            "default level via Ollama style"
+            "default level via OpenAI style"
         );
+    }
+
+    #[test]
+    fn omits_usage_option_for_incompatible_styles() {
+        let mut req = ChatRequest::new("qwen2.5:0.5b", vec![ChatMessage::user("hi")]);
+        req.thinking_style = ThinkingStyle::Ollama;
+        let body = build_request_json(&req);
+        assert!(body.get("stream_options").is_none());
+        assert_eq!(body["think"], json!("medium"));
     }
 
     #[test]

@@ -166,10 +166,10 @@ impl Tool for McpTool {
         Ok(())
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput> {
         let result = self
             .client
-            .call_tool(&self.definition.name, args)
+            .call_tool_with_context(&self.definition.name, args, ctx)
             .await
             .map_err(|e: McpError| tools::ToolError::message(format!("{}: {e}", self.name)))?;
         let mut parts = Vec::new();
