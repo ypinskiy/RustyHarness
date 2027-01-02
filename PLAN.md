@@ -1442,6 +1442,11 @@ lifecycle, and UI findings:
   text. Live elapsed labels share one clock, syntax highlighting is
   lazy-loaded, large off-screen list/diff items use content visibility
   with intrinsic sizing, and clipboard failures no longer report success.
+- Workspace watcher startup now uses Tauri's explicit async runtime
+  handle for both event forwarding and debounce tasks. This avoids the
+  Tokio “no reactor running” panic when synchronous workspace commands
+  run on the main thread; a regression test covers watcher startup
+  without ambient runtime context.
 
 Automated Rust and frontend checks, including a real Windows job-object
 integration test, pass. The frontend suite now has 74 passing tests and a

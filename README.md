@@ -27,7 +27,10 @@ directory moves the whole installation.
 > confirmed stop/answer actions, accessible modal/tab behavior, responsive
 > layout, destructive-action confirmations, and lazy rendering optimizations;
 > 74 frontend tests and a production build pass. Rust CI gates pass on
-> Windows, macOS, and Linux. Live provider/GUI QA remains a manual release
+> Windows, macOS, and Linux. The workspace watcher now uses Tauri's explicit
+> async runtime handle, fixing the crash when adding or selecting a workspace
+> folder from a synchronous command; a regression test covers startup without
+> ambient Tokio runtime context. Live provider/GUI QA remains a manual release
 > step.
 > Executable native or WASM extension runtimes are not included in the
 > current scope.

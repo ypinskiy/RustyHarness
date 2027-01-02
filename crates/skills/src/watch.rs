@@ -22,18 +22,39 @@ const DEBOUNCE_MS: u64 = 150;
 
 /// Watch `<global_dir>/skills`, `<global_dir>/context`,
 /// `<workspace>/.rustyharness/skills`, `.../context`, and the
-/// `.rustyharness` directory itself (project files). Returns
-/// the watcher (keep it alive; dropping stops watching) and a
-/// receiver of debounced change events.
+/// `.rustyharness` directory itself (project files) using the current
+/// Tokio runtime. This compatibility wrapper delegates to
+/// [`watch_with_runtime`].
 ///
 /// # Errors
 ///
-/// Returns a string describing why the watcher could not be
-/// installed (e.g. a directory does not exist yet).
+/// Returns a string describing why the watcher could not be installed,
+/// including when no ambient Tokio runtime is available.
 pub fn watch(
     global_dir: &Path,
     workspace_root: &Path,
     tx: tokio::sync::mpsc::Sender<LoadedChange>,
+) -> std::result::Result<notify::RecommendedWatcher, String> {
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|e| format!("creating watcher runtime: {e}"))?;
+    watch_with_runtime(global_dir, workspace_root, tx, &runtime)
+}
+
+/// Watch the same directories as [`watch`], using an explicitly supplied
+/// runtime for the debounce task. The runtime may be obtained from a
+/// thread without an ambient Tokio runtime, such as Tauri's main thread.
+/// Returns the watcher (keep it alive; dropping stops watching) and a
+/// receiver of debounced change events.
+///
+/// # Errors
+///
+/// Returns a string describing why the watcher could not be installed
+/// (e.g. a directory does not exist yet).
+pub fn watch_with_runtime(
+    global_dir: &Path,
+    workspace_root: &Path,
+    tx: tokio::sync::mpsc::Sender<LoadedChange>,
+    runtime: &tokio::runtime::Handle,
 ) -> std::result::Result<notify::RecommendedWatcher, String> {
     let (raw_tx, mut raw_rx) = tokio::sync::mpsc::unbounded_channel::<notify::Result<Event>>();
     let mut watcher = notify::RecommendedWatcher::new(
@@ -61,7 +82,7 @@ pub fn watch(
     }
     let harness_owned = harness_dir.clone();
     let global_owned = global_dir.to_path_buf();
-    tokio::spawn(async move {
+    runtime.spawn(async move {
         let mut pending: Vec<LoadedChange> = Vec::new();
         while let Some(result) = raw_rx.recv().await {
             let Ok(event) = result else { continue };
@@ -164,5 +185,27 @@ mod tests {
             }
         }
         assert!(saw_project, "expected ProjectFile(TODO.md) event");
+    }
+
+    #[test]
+    fn watcher_uses_explicit_runtime_without_ambient_context() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let handle = runtime.handle().clone();
+        let root = tempfile::tempdir().unwrap();
+        let global = root.path().join("global");
+        let ws = root.path().join("ws");
+        std::fs::create_dir_all(global.join("skills")).unwrap();
+        std::fs::create_dir_all(ws.join(".rustyharness")).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let _watcher = watch_with_runtime(&global, &ws, tx, &handle).unwrap();
+
+        std::fs::write(global.join("skills/new.md"), "---\nname: new\n---\nbody").unwrap();
+        let change = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(change, LoadedChange::Skills);
     }
 }

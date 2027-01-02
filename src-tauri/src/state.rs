@@ -231,12 +231,16 @@ impl Backend {
         use tauri::Emitter;
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let app_clone = app.clone();
-        tokio::spawn(async move {
+        let runtime = tauri::async_runtime::handle();
+        let watcher_runtime = runtime.inner().clone();
+        runtime.spawn(async move {
             while let Some(change) = rx.recv().await {
                 let _ = app_clone.emit("loaded-change", change);
             }
         });
-        if let Ok(watcher) = skills::watch(&self.global_dir, workspace_root, tx) {
+        if let Ok(watcher) =
+            skills::watch_with_runtime(&self.global_dir, workspace_root, tx, &watcher_runtime)
+        {
             *self.watcher.lock().unwrap() = Some(watcher);
         }
     }

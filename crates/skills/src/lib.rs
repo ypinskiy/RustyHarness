@@ -33,4 +33,4 @@ pub use project::{
 pub use skill::{
     Skill, SkillRegistry, SkillReport, SkillSource, discover, discover_with_extensions,
 };
-pub use watch::{LoadedChange, watch};
+pub use watch::{LoadedChange, watch, watch_with_runtime};
